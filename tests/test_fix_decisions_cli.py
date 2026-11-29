@@ -652,6 +652,16 @@ def test_cli_single_turn():
     assert _run_cli("--log-disable", "-st", "-n", "4", "-p", "Hi").stdout.count("\n> ") == 0
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="ggml and time.monotonic share CLOCK_MONOTONIC only on Linux")
+def test_ggml_time_us_is_not_truncated():
+    # A 32-bit return type wrapped after ~36 min of uptime and hid the CLI timing line.
+    import time
+
+    import cyllama.llama.llama_cpp as cy
+
+    assert abs(cy.ggml_time_us() - time.monotonic_ns() // 1000) < 1_000_000
+
+
 @needs_model
 def test_cli_prompt_cache(tmp_path):
     cache = tmp_path / "prompt.bin"
@@ -661,7 +671,12 @@ def test_cli_prompt_cache(tmp_path):
     data = cache.read_bytes()
     second = _run_cli(*base, "--prompt-cache-ro").stdout
     assert "exact match" in second and "replayed last token" in second
-    assert first.splitlines()[-1] == second.splitlines()[-1]  # same greedy text from the cached state
+    def text(out):  # the greedy continuation; the timing line after it varies per run
+        lines = out.splitlines()
+        assert lines[-1].startswith("decoded 6 tokens in ")
+        return lines[-2]
+
+    assert text(first).strip() and text(first) == text(second)
     assert cache.read_bytes() == data
 
 

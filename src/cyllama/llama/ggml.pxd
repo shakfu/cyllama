@@ -811,5 +811,5 @@ cdef extern from "ggml-opt.h":
             bint                            silent)         # whether or not info prints to stderr should be suppressed
 
 
-    cdef int ggml_time_us()
+    cdef int64_t ggml_time_us()
 

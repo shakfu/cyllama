@@ -130,6 +130,24 @@ jobs:
             -o models/Llama-3.2-1B-Instruct-Q8_0.gguf
           echo "432f310a77f4650a88d0fd59ecdd7cebed8d684bafea53cbff0473542964f0c3  models/Llama-3.2-1B-Instruct-Q8_0.gguf" | (sha256sum -c - || shasum -a 256 -c -)
 
+      # For the embedding tests in the Homebrew RAG step and the cibuildwheel run.
+      - name: Cache embedding model
+        if: runner.os == 'macOS'
+        id: cache-embed-model
+        uses: actions/cache@v5
+        with:
+          path: models/bge-small-en-v1.5-q8_0.gguf
+          key: test-model-bge-small-en-v1.5-q8-ec38e8da
+
+      - name: Download embedding model
+        if: runner.os == 'macOS' && steps.cache-embed-model.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          mkdir -p models
+          curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 https://huggingface.co/CompendiumLabs/bge-small-en-v1.5-gguf/resolve/d32f8c040ea3b516330eeb75b72bcc2d3a780ab7/bge-small-en-v1.5-q8_0.gguf \
+            -o models/bge-small-en-v1.5-q8_0.gguf
+          echo "ec38e8da142596baa913124ae50550de284b6916bf59577ef2f0cb9660c2f514  models/bge-small-en-v1.5-q8_0.gguf" | (sha256sum -c - || shasum -a 256 -c -)
+
       - name: Cache thirdparty deps
         id: cache-deps
         uses: actions/cache@v5
@@ -202,6 +220,29 @@ jobs:
           for w in wheelhouse/*.whl; do
             python3 scripts/audit_wheel.py "$w"
           done
+
+      # cibuildwheel tests on python.org CPython, which lacks SQLite extension
+      # loading, so the sqlite-vector tests skip there. Homebrew's CPython has it.
+      - name: Test sqlite-vector RAG on Homebrew Python
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          brew install python@3.12
+          "$(brew --prefix python@3.12)/bin/python3.12" -m venv rag-venv
+          source rag-venv/bin/activate
+          python -m pip install -U pip
+          python -m pip install wheelhouse/*.whl --group test
+          # Each skip gate checks one of these; fail here rather than skip silently.
+          python -c "
+          import pathlib, sqlite3
+          from cyllama.rag.store import SqliteVectorStore, _extension_suffix
+          sqlite3.connect(':memory:').enable_load_extension(True)
+          for p in (SqliteVectorStore.EXTENSION_PATH, pathlib.Path('src/cyllama/rag/vector')):
+              assert p.with_suffix(_extension_suffix()).exists(), p
+          "
+          pytest tests/test_rag_*.py tests/test_fix_rag.py -q -rs -o pythonpath=
 
       - uses: actions/upload-artifact@v7
         with:

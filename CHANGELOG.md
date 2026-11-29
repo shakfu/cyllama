@@ -180,6 +180,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 - **`DirectoryLoader` recurses with plain patterns, and `exclude` matches at any depth.** With `recursive=True`, `"*.txt"` read only the top level. `"*.log"` in `exclude` kept `sub/a.log`.
 
+- **`ggml_time_us()` returns the full 64-bit count.** The binding declared an `int` return, so the microseconds-since-boot value wrapped every 2^31 us (about 36 min of uptime). Once the value went negative, `python -m cyllama.llama.cli` dropped its `decoded N tokens` line. Any interval that crossed a wrap came out negative.
+
 - **A failed agent inside `agent_node` fails the workflow.** It stored `""` and the workflow reported success.
 
 ## [1.0.0a1]

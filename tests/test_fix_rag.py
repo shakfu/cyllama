@@ -264,6 +264,8 @@ def test_open_reports_extension_failure_as_vector_store_error(tmp_path, monkeypa
 def test_hybrid_closed_store_raises_vector_store_error():
     from cyllama.rag.advanced import HybridStore
 
+    if not hasattr(sqlite3.Connection, "enable_load_extension"):
+        pytest.skip("Python built without SQLite extension loading")
     store = HybridStore(dimension=2)
     store.close()
     with pytest.raises(VectorStoreError):

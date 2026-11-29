@@ -351,7 +351,7 @@ cdef class Speculative:
                     with nogil:
                         rc = llama.llama_decode(self.ctx_dft.ptr, batch)
                 finally:
-                    self.ctx_dft._leave()
+                    self.ctx_dft._release()
                 if rc != 0:
                     raise RuntimeError(f"speculative draft {stage} decode failed (llama_decode rc={rc})")
         finally:

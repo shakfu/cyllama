@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 EMBEDDING_MODEL = ROOT / "models" / "bge-small-en-v1.5-q8_0.gguf"
 GENERATION_MODEL = ROOT / "models" / "Llama-3.2-1B-Instruct-Q8_0.gguf"
 QWEN3_MODEL = ROOT / "models" / "Qwen3-4B-Q8_0.gguf"
-CORPUS_PATH = Path(__file__).resolve().parent / "media" / "corpus.txt"
+CORPUS_PATH = Path(__file__).resolve().parent / "media" / "corpus1.txt"
 
 
 pytestmark = [
@@ -44,7 +44,7 @@ pytestmark = [
 
 
 # ---------------------------------------------------------------------------
-# Shared fixture: a real RAG instance indexed against tests/media/corpus.txt
+# Shared fixture: a real RAG instance indexed against tests/media/corpus1.txt
 # ---------------------------------------------------------------------------
 
 

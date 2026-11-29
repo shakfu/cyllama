@@ -3155,7 +3155,7 @@ cdef class LlamaContext:
         return 0
 
     cdef int _enter(self) except -1:
-        # Take the busy lock and pin the model for a GIL-released call; pair with _leave().
+        # Take the busy lock and pin the model for a GIL-released call; pair with _release().
         if not self._busy_lock.acquire(False):
             raise RuntimeError(
                 "LlamaContext is in use by a native call (another thread, or a callback "
@@ -3170,7 +3170,7 @@ cdef class LlamaContext:
             self._pinned._n_inflight += 1
         return 0
 
-    cdef void _leave(self):
+    cdef void _release(self):
         if self._pinned is not None:
             self._pinned._n_inflight -= 1
             self._pinned = None
@@ -3971,7 +3971,7 @@ cdef class LlamaContext:
             with nogil:
                 res = llama.llama_encode(ctx_ptr, c_batch)
         finally:
-            self._leave()
+            self._release()
         # A positive code is a failure too: 2 means the compute was aborted, and
         # the output buffer then holds whatever it held before.
         if res == 2:
@@ -4006,7 +4006,7 @@ cdef class LlamaContext:
             with nogil:
                 res = llama.llama_decode(ctx_ptr, c_batch)
         finally:
-            self._leave()
+            self._release()
 
         self.n_tokens = batch.n_tokens
 
@@ -4046,7 +4046,7 @@ cdef class LlamaContext:
             with nogil:
                 res = llama.llama_process(ctx_ptr, c_type, c_batch)
         finally:
-            self._leave()
+            self._release()
 
         self.n_tokens = len(batch)
 
@@ -5196,7 +5196,7 @@ cdef class LlamaSampler:
                 rc = _sampler_sample(smpl_ptr, ctx_ptr, idx_c, n_vocab, &self._cur, &result)
         finally:
             self._n_busy -= 1
-            ctx._leave()
+            ctx._release()
         if rc == _SAMPLE_NO_LOGITS:
             raise ValueError(f"no logits for output {idx}: index out of range, or its batch.logits flag was not set")
         if rc == _SAMPLE_NONE_SELECTED:

@@ -539,7 +539,7 @@ cdef class MtmdContext:
         return 0
 
     cdef int _enter(self) except -1:
-        # Take the busy lock and pin the model for a GIL-released call; pair with _leave().
+        # Take the busy lock and pin the model for a GIL-released call; pair with _release().
         if not self._busy_lock.acquire(blocking=False):
             raise RuntimeError(
                 "MtmdContext is currently being used by another thread; "
@@ -552,7 +552,7 @@ cdef class MtmdContext:
         (<LlamaModel>self._model_ref)._n_inflight += 1
         return 0
 
-    cdef void _leave(self):
+    cdef void _release(self):
         (<LlamaModel>self._model_ref)._n_inflight -= 1
         self._busy_lock.release()
 
@@ -769,7 +769,7 @@ cdef class MtmdContext:
             with nogil:
                 vid = mtmd_helper_video_init(ctx, c_path, params)
         finally:
-            self._leave()
+            self._release()
         return self._wrap_video(vid, path)
 
     def open_video_buffer(self, data: bytes, fps_target: float = 0.0,
@@ -799,7 +799,7 @@ cdef class MtmdContext:
             with nogil:
                 vid = mtmd_helper_video_init_from_buf(ctx, c_buf, n, params)
         finally:
-            self._leave()
+            self._release()
         return self._wrap_video(vid, f"<{n}-byte buffer>")
 
     def tokenize(self, text: str, bitmaps: List[MtmdBitmap],
@@ -859,7 +859,7 @@ cdef class MtmdContext:
                     result = mtmd_tokenize(ctx_ptr, out_chunks, &input_text,
                                            <const mtmd_bitmap**>bitmap_ptrs, n_bitmaps)
             finally:
-                self._leave()
+                self._release()
 
             if result != 0:
                 if result == 1:
@@ -897,7 +897,7 @@ cdef class MtmdContext:
                 rc = mtmd_encode_chunk(ctx_ptr, c_chunk)
             self._encoded_tokens = mtmd_input_chunk_get_n_tokens(chunk._chunk) if rc == 0 else 0
         finally:
-            self._leave()
+            self._release()
         return rc
 
     def get_output_embeddings(self, n_tokens: int, n_embd: int) -> List[List[float]]:
@@ -982,9 +982,9 @@ cdef class MtmdContext:
                 with nogil:  # encoder plus llama_decode for every chunk
                     result = mtmd_helper_eval_chunks(mctx, ctx_ptr, c_chunks, c_n_past, c_seq, c_n_batch, c_last, &new_n_past)
             finally:
-                self._leave()
+                self._release()
         finally:
-            llama_ctx._leave()
+            llama_ctx._release()
 
         if result != 0:
             raise RuntimeError(f"Chunk evaluation failed with error code: {result}")
@@ -1118,7 +1118,7 @@ cdef class MtmdBatch:
             with nogil:
                 result = mtmd_batch_encode(b)
         finally:
-            owner._leave()
+            owner._release()
         if result != 0:
             raise RuntimeError(f"Batch encoding failed with error code: {result}")
 
@@ -1424,7 +1424,7 @@ cdef class MtmdAudioGenerator:
         _require_llama_ctx(self._llama_ctx_ref)
 
     cdef int _enter(self) except -1:
-        # Guard the generator and both contexts it drives; pair with _leave().
+        # Guard the generator and both contexts it drives; pair with _release().
         if not self._busy_lock.acquire(False):
             raise RuntimeError("MtmdAudioGenerator is in use by another thread")
         try:
@@ -1433,16 +1433,16 @@ cdef class MtmdAudioGenerator:
             try:
                 (<MtmdContext>self._mtmd_ctx_ref)._enter()
             except BaseException:
-                (<LlamaContext>self._llama_ctx_ref)._leave()
+                (<LlamaContext>self._llama_ctx_ref)._release()
                 raise
         except BaseException:
             self._busy_lock.release()
             raise
         return 0
 
-    cdef void _leave(self):
-        (<MtmdContext>self._mtmd_ctx_ref)._leave()
-        (<LlamaContext>self._llama_ctx_ref)._leave()
+    cdef void _release(self):
+        (<MtmdContext>self._mtmd_ctx_ref)._release()
+        (<LlamaContext>self._llama_ctx_ref)._release()
         self._busy_lock.release()
 
     cdef int _check_idle(self) except -1:
@@ -1521,7 +1521,7 @@ cdef class MtmdAudioGenerator:
             with nogil:
                 result = mtmd_helper_gen_audio_set_input(self._gen, &inp)
         finally:
-            self._leave()
+            self._release()
         if result != 0:
             hint = " (only LFM3-Audio can continue a sequence)" if n_past > 0 else ""
             raise RuntimeError(f"Audio generator set_input failed with error code: {result}{hint}")
@@ -1562,7 +1562,7 @@ cdef class MtmdAudioGenerator:
             with nogil:
                 result = mtmd_helper_gen_audio_step_prompt(self._gen, n_batch)
         finally:
-            self._leave()
+            self._release()
         if result < 0:
             raise RuntimeError(f"Audio generator prompt processing failed with error code: {result}")
         if result == 0:
@@ -1591,7 +1591,7 @@ cdef class MtmdAudioGenerator:
             with nogil:
                 result = mtmd_helper_gen_audio_step_gen(self._gen, sampled, self._h_state, &h_next, &stop)
         finally:
-            self._leave()
+            self._release()
         if result != 0:
             raise RuntimeError(f"Audio generator step_gen failed with error code: {result}")
         self._h_state = h_next
@@ -1612,7 +1612,7 @@ cdef class MtmdAudioGenerator:
             with nogil:
                 result = mtmd_helper_gen_audio_get_output(self._gen, &sample_rate, &data, &data_len, NULL)
         finally:
-            self._leave()
+            self._release()
         if result != 0:
             raise RuntimeError(f"Audio generator get_output failed with error code: {result}")
         return data[:data_len] if data_len > 0 else b""
@@ -1626,7 +1626,7 @@ cdef class MtmdAudioGenerator:
             with nogil:
                 result = mtmd_helper_gen_audio_flush(self._gen)
         finally:
-            self._leave()
+            self._release()
         if result != 0:
             raise RuntimeError(f"Audio generator flush failed with error code: {result}")
 
