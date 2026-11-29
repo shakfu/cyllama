@@ -14,7 +14,7 @@ from cyllama.rag.advanced import (
     async_search_knowledge,
     create_rag_tool,
 )
-from cyllama.rag.pipeline import RAGResponse
+from cyllama.rag.pipeline import RAGConfig, RAGResponse
 from cyllama.rag.types import SearchResult
 
 
@@ -160,6 +160,7 @@ class TestCreateRAGTool:
     def mock_rag(self):
         """Create mock RAG for tool testing."""
         rag = MagicMock()
+        rag.config = RAGConfig()  # create_rag_tool derives its config from rag.config
         rag.retrieve.return_value = [
             SearchResult(id="1", text="Python is great", score=0.9, metadata={}),
             SearchResult(id="2", text="Python is fast", score=0.8, metadata={}),
@@ -497,6 +498,7 @@ class TestAsyncSearchKnowledge:
 
         # Need to patch the RAG class's retrieve to be async
         async_rag = MagicMock(spec=AsyncRAG)
+        async_rag._rag = MagicMock(config=RAGConfig())
         async_rag.retrieve = AsyncMock(
             return_value=[
                 SearchResult(id="1", text="Result 1", score=0.9, metadata={}),
@@ -512,6 +514,7 @@ class TestAsyncSearchKnowledge:
     async def test_async_search_no_results(self):
         """Test async search with no results."""
         async_rag = MagicMock(spec=AsyncRAG)
+        async_rag._rag = MagicMock(config=RAGConfig())
         async_rag.retrieve = AsyncMock(return_value=[])
 
         result = await async_search_knowledge(async_rag, "query")

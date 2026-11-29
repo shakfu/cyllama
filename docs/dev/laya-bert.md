@@ -37,6 +37,7 @@ Common to both:
 1. `h = final_norm(encoder(ids)) + type_emb[qtype]`. `qtype` is choice=0, score=1, noul=2.
 
 2. Two pre-norm `nn.TransformerEncoderLayer` blocks (`head.layers.{0,1}`):
+
    - LayerNorm with bias.
 
    - Global attention over the unpadded sequence. No positional encoding.
@@ -46,11 +47,13 @@ Common to both:
 3. Scorer on option-marker rows: `LayerNorm -> Linear(w,w) -> GELU -> Linear(w,1)`. This gives one logit per option.
 
 4. Action head:
+
    - Input: `h[CLS]` plus 4 statistics from the uncalibrated option softmax. The statistics are top-1, top-1 minus top-2, normalised entropy, and `count/255`.
 
    - Layers: `Linear(w+4,256) -> GELU -> Linear(256, n_actions)`.
 
 5. Calibration:
+
    - Divide option logits by a temperature: `temperature[qtype]`, overridden by `temperature_by_options["<type>:<bucket>"]`.
 
    - Softmax, then confidence and score. Round to 4 decimals.
@@ -128,16 +131,19 @@ Other behaviour:
 ### Conversion (`scripts/laya_convert.py`)
 
 1. Split `model.safetensors`:
+
    - `encoder.*` -> strip the prefix -> HF `ModernBertModel` names (`embeddings.tok_embeddings.weight`, `layers.N.attn.Wqkv.weight`, `final_norm.weight`).
 
    - Write them to a temp HF dir with `encoder/config.json` as `config.json` (`architectures: ["ModernBertModel"]`) and `tokenizer/*`.
 
 2. Run llama.cpp `convert_hf_to_gguf.py --outtype f32` on the temp dir.
+
    - `ModernBertModel.set_gguf_parameters` (`conversion/bert.py:609`) writes the sliding window (128) and the pattern (3).
 
    - `base.py:1466` writes the local RoPE base from `rope_parameters.sliding_attention`. laya's `encoder/config.json` uses that key (`runtime.cpp:121`).
 
 3. Write `<name>.head.npz`:
+
    - The `type_emb`, `head.*`, `scorer.*` and `act_head.*` arrays.
 
    - A `config` JSON string: `temperature`, `temperature_by_options`, `act_costs`, `max_len`, `head_max_len`, and the CLS/SEP/MASK/PAD token strings from `tokenizer/tokenizer_config.json`.
@@ -219,6 +225,7 @@ Repo tests, run under `make test`:
 Each phase ends at its gate. Failing a gate stops the plan or changes it.
 
 - **P0 spike: encoder parity, english.**
+
   - Steps: convert to an F32 GGUF; decode `smoke.json` cases; diff against `final-norm.f32`.
 
   - Exit: answers derived from our encoder output, run through laya's head, pass on `smoke.json`.
@@ -226,14 +233,17 @@ Each phase ends at its gate. Failing a gate stops the plan or changes it.
   - Stop if a mismatch traces to llama.cpp's ModernBERT graph and GGUF metadata cannot fix it. Candidates: RoPE type, embedding norm, layer-0 identity norm. Then the choice is an upstream llama.cpp PR or dropping the plan.
 
 - **P1: protocol + numpy head, english and typed-decisions, CPU.**
+
   - Exit: all 250 + 36 cases pass the Answers gate; repo tests pass.
 
 - **P2: GPU backends via `n_gpu_layers`.**
+
   - Exit: Answers gate on CUDA, Vulkan and Metal with the F32 GGUF.
 
   - Also produce an F16/Q8_0 error report.
 
 - **P3: multilingual.**
+
   - `ModernBertModel.set_vocab` always calls `_set_vocab_gpt2` (`conversion/bert.py:603`). That expects byte-level BPE with a known pre-tokenizer hash, so it cannot represent a metaspace + byte-fallback vocab.
 
   - `laya_convert.py` subclasses the converter and writes the vocab through the SentencePiece/llama-HF path.
@@ -241,6 +251,7 @@ Each phase ends at its gate. Failing a gate stops the plan or changes it.
   - Exit: the Tokens gate on multilingual cases, then the Answers gate.
 
 - **P4 (conditional): head on the ggml backend.**
+
   - Start only if a GPU user needs more than the numpy head delivers.
 
   - Build the head graph in Cython against `src/cyllama/llama/ggml.pxd`, on the backend the encoder uses.

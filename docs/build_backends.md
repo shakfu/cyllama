@@ -92,6 +92,7 @@ export GGML_METAL=0
 make build
 
 # Build with multiple backends
+make reset
 export GGML_CUDA=1 GGML_VULKAN=1
 make build
 ```
@@ -111,7 +112,7 @@ python3 scripts/manage.py build --llama-cpp --cuda  # Enables both Metal and CUD
 
 ### Available Backend Flags
 
-These flags apply uniformly to all components (llama.cpp, whisper.cpp, stable-diffusion.cpp):
+These flags apply uniformly to all components (llama.cpp, whisper.cpp, stable-diffusion.cpp). The `GGML_*` backend flags take `1`/`0` or `ON`/`OFF` (also `TRUE`/`FALSE`, `YES`/`NO`).
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -144,9 +145,11 @@ Mode `0` loses the features that need SD's ggml fork: INT8 ConvRot model files a
 
 **Requirements:**
 
-- NVIDIA GPU with compute capability 6.0+
+- NVIDIA GPU with compute capability 6.0+ (7.5+ with CUDA 13, which drops older architectures)
 
 - CUDA Toolkit 11.0+ installed
+
+The `cyllama-cuda12` wheels are built with CUDA 12.4 for compute capability 7.5 and newer (`75-real;80-virtual`).
 
 - `nvcc` compiler in PATH
 
@@ -250,7 +253,7 @@ make build-sycl
 
 - AMD GPU with ROCm support (gfx90a, gfx942, gfx1100, or newer)
 
-- ROCm 6.3+ installed
+- ROCm 6.3+ installed (the `cyllama-rocm` wheels are built with ROCm 6.3)
 
 **Install ROCm:**
 

@@ -86,8 +86,8 @@ class AsyncReActAgent:
         max_iterations: int = 10,
         verbose: bool = False,
         detect_loops: bool = True,
-        max_consecutive_same_action: int = 3,
-        max_consecutive_same_tool: int = 5,
+        max_consecutive_same_action: Optional[int] = None,
+        max_consecutive_same_tool: Optional[int] = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -102,7 +102,9 @@ class AsyncReActAgent:
             verbose: Print detailed output
             detect_loops: Enable loop detection
             max_consecutive_same_action: Trigger loop detection after N identical actions
+                (None: ReActAgent's default)
             max_consecutive_same_tool: Trigger loop detection after N calls to same tool
+                (None: ReActAgent's default)
             **kwargs: Additional generation config parameters
         """
         # Create LLM instance from model_path
@@ -111,6 +113,15 @@ class AsyncReActAgent:
         # constructor accepts @tool-decorated callables as well and wraps
         # them internally. The cast keeps the wrapper's permissive
         # signature without lying to ReActAgent at runtime.
+        # Forward loop limits only when set, so ReActAgent owns the defaults.
+        loop_limits = {
+            k: v
+            for k, v in (
+                ("max_consecutive_same_action", max_consecutive_same_action),
+                ("max_consecutive_same_tool", max_consecutive_same_tool),
+            )
+            if v is not None
+        }
         self._agent = ReActAgent(
             llm=self._llm,
             tools=cast(Optional[List[Tool]], tools),
@@ -119,8 +130,7 @@ class AsyncReActAgent:
             verbose=verbose,
             generation_config=config,
             detect_loops=detect_loops,
-            max_consecutive_same_action=max_consecutive_same_action,
-            max_consecutive_same_tool=max_consecutive_same_tool,
+            **loop_limits,
         )
         self._lock = asyncio.Lock()
         self._closed = False

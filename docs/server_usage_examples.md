@@ -8,13 +8,13 @@ Cyllama provides two server implementations, both offering the same OpenAI-compa
 
 - [cpp-httplib](https://github.com/yhirose/cpp-httplib) (MIT), compiled as part of `make build`.
 
-- Thread pool: requests beyond `--n-parallel` wait for a free slot.
+- Thread pool: requests beyond `--n-parallel` wait for a free slot, up to `ServerConfig.slot_wait_s` (60 s), then get 503.
 
 - Streams chat completions as server-sent events with `"stream": true`.
 
 ### 2. PythonServer
 
-- stdlib `http.server` with a thread per connection; requests beyond `--n-parallel` wait for a free slot.
+- stdlib `http.server` with a thread per connection; requests beyond `--n-parallel` wait for a free slot, as above.
 
 - Streams with `"stream": true`; the connection closes at the end of the stream.
 
@@ -22,8 +22,12 @@ Cyllama provides two server implementations, both offering the same OpenAI-compa
 
 Both servers serve a model from your Python process, for local scripts and tools. They implement the core of the OpenAI chat API:
 
-- `messages`, `max_tokens` / `max_completion_tokens`, `stop`, `stream`, `seed`
-- `temperature`, `top_p`, `min_p`
+- `messages`, `max_tokens` / `max_completion_tokens`, `stop`, `stream`, `stream_options.include_usage`, `seed`
+
+- `temperature`, `top_k`, `top_p`, `min_p`, with llama-server's defaults (0.8, 40, 0.95, 0.05). `top_k` must be an integer >= 0; 0 disables it.
+
+- an omitted `max_tokens` generates until end of generation or a full context; an omitted `seed` is random
+
 - `finish_reason`: `"length"` when generation ran out of `max_tokens` or context, otherwise `"stop"`
 
 They do not implement `tools` / `tool_calls`, `response_format` (JSON mode), `logprobs`, `n` > 1, or `/v1/completions`. A request that sets one of these fields gets 400 naming the field. `/v1/completions` returns 404. Empty or default values pass, such as `"tools": []`, `"response_format": {"type": "text"}`, `"n": 1` or `"logprobs": false`.
@@ -31,7 +35,9 @@ They do not implement `tools` / `tool_calls`, `response_format` (JSON mode), `lo
 For a client that needs those features, run upstream `llama-server` through [`LlamaServer`](api_reference.md#llamaserver). It is a separate process with the full llama.cpp server API. cyllama does not ship the binary. Get it from one of:
 
 - a [llama.cpp release](https://github.com/ggml-org/llama.cpp/releases) for your platform and GPU backend
+
 - Homebrew: `brew install llama.cpp`
+
 - `make llama-server` in a cyllama checkout (CPU only, built from cyllama's pinned llama.cpp)
 
 `LlamaServer` finds the binary on `PATH`, or takes `server_binary=`.

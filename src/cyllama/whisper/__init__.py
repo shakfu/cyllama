@@ -23,6 +23,7 @@ from .whisper_cpp import (
     lang_str,
     lang_str_full,
 )
+from .cli import load_wav_file, resample_audio
 
 __all__ = [
     "WHISPER",
@@ -43,4 +44,6 @@ __all__ = [
     "lang_id",
     "lang_str",
     "lang_str_full",
+    "load_wav_file",
+    "resample_audio",
 ]

@@ -1,8 +1,6 @@
 # Threading and concurrency in cyllama
 
-> **The rule:** Always use one context per thread. Do not share the same context across threads.
->
-> Applies to every `LLM`, `WhisperContext`, `SDContext`, and `Embedder` instance. cyllama enforces this at runtime for all four — sharing one across threads raises a clear `RuntimeError` instead of silently corrupting state.
+> **The rule:** use one context per thread. Do not call into a context, or close it, while another call on it is running. > > This applies to `LLM`, `Embedder`, `WhisperContext`, `SDContext`, and the low-level `LlamaContext`, `LlamaSampler`, `MtmdContext` and `MtmdAudioGenerator`. cyllama checks it at runtime. A violation raises `RuntimeError`; the guard never blocks or waits.
 
 This page is for users writing multi-threaded or async code with cyllama. It covers:
 
@@ -28,14 +26,17 @@ This page is for users writing multi-threaded or async code with cyllama. It cov
 | `SqliteVectorStore` | Sequential use only | Opens its `sqlite3` connection with `check_same_thread=False`, so another thread can use it. cyllama adds no lock: serialize writes yourself, or open one instance per thread on the same DB file. |
 | `GenerationConfig` | **Yes** | Plain dataclass of generation parameters. No mutable state worth racing on. |
 | `RAGConfig` | **Yes** | Same — plain dataclass. |
-| `LlamaModel` | Yes for read-only metadata, no for inference | The model weights themselves are immutable after load, so reading model metadata (vocab size, n_params, chat template) is safe. The `LlamaContext` derived from it is the dangerous part. |
+| `LlamaModel` | Yes, except `close()` | Several contexts, each on its own thread, can share one model. `close()` raises while any context, mtmd, tokenize or save call on the model runs. |
+| `LlamaContext` | **No** -- one per thread | See [Low-level objects](#low-level-objects). |
+| `LlamaSampler` | **No** -- one per thread | A second `sample` or `accept`, or `close()`, raises while a call runs on the chain. |
+| `MtmdContext`, `MtmdAudioGenerator` | **No** -- one per thread | Concurrent calls and `close()` during a call raise. |
 | `Embedder` cache | No | The LRU cache has no lock of its own. `embed()` and `embed_batch()` touch it only inside the `Embedder` busy guard. |
 
 The short version: **anything that wraps a llama.cpp / whisper.cpp / sd.cpp context is one-per-thread**. Pure dataclasses and metadata accessors are fine to share.
 
 ## What raises and how to fix it
 
-When two threads try to use the same `LLM` (or `WhisperContext` / `SDContext`) concurrently, the second one raises:
+When two threads try to use the same `LLM` concurrently, the second one raises:
 
 ```text
 RuntimeError: LLM is currently being used by another thread. llama.cpp
@@ -43,7 +44,7 @@ contexts are not thread-safe — create one LLM per thread instead of
 sharing a single instance across threads.
 ```
 
-The fix is always the same: **create one instance per thread or per worker, don't share**. Below are the three most common ways this error shows up and the corresponding fix.
+The other guarded classes raise a `RuntimeError` naming their own class. The fix is always the same: **create one instance per thread or per worker, don't share**. Below are the three most common ways this error shows up and the corresponding fix.
 
 ### Mistake: module-global LLM shared across handlers
 
@@ -139,6 +140,32 @@ result = llm("quick question")  # raises
 The streaming `__call__` holds the busy lock until the generator is exhausted, closed, or garbage-collected. Any concurrent call into the same `LLM` while the stream is alive will raise. This is **correct** behaviour — the underlying `llama_context` is mid-decode and concurrent native calls would corrupt KV cache state.
 
 **Fix:** use two separate `LLM` instances if you genuinely need to interleave streaming and non-streaming inference. In practice this is rare; most production setups stream the answer to one user at a time per worker.
+
+## Low-level objects
+
+`LlamaContext` guards its GIL-released calls with a non-blocking lock. These calls take the lock:
+
+- `decode`, `encode`, `process`;
+
+- `LlamaSampler.sample` on that context;
+
+- `MtmdContext.eval_chunks`, `MtmdAudioGenerator` steps, and speculative draft decoding.
+
+While one of them runs, these raise `RuntimeError` instead of waiting:
+
+- a second guarded call, from any thread or from a callback inside the first;
+
+- `close()` of the context, or `close()` of its `LlamaModel`;
+
+- `set_abort_callback`, `install_cancel_callback`, `attach_threadpool`, `detach_threadpool`, `set_sampler`;
+
+- KV-cache and `memory_seq_*` methods, `get_logits*`, `get_embeddings*`, the `*_state_*` methods, `set_n_threads`, and the other setters that change state a decode writes.
+
+The running decode writes that state, so reading it from another thread would race. Wait for the call to return, then retry.
+
+`LlamaVocab.tokenize`, `detokenize` and `model_save_to_file` pin the model in the same way: `LlamaModel.close()` raises until they return.
+
+`WhisperContext` guards `full`, `full_parallel`, `encode`, `pcm_to_mel`, `lang_auto_detect` and `close()` the same way. `WhisperVadContext` guards its detection methods and `close()`. `cancel()` on any of these objects only sets a flag and never raises.
 
 ## Patterns that work
 

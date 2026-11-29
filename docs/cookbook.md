@@ -351,8 +351,8 @@ def create_memory_efficient_generator(model_path: str, available_memory_mb: int)
     n_gpu_layers = -1
 
     def needed_mb(ctx_size: int) -> int:
-        info = estimate_memory_usage(model_path, ctx_size=ctx_size)
-        return info["model_size_mb"]["q8_0"] + info["kv_cache_mb"]["f16"] + info["graph_mb"]
+        info = estimate_memory_usage(model_path, ctx_size=ctx_size, batch_size=n_batch)
+        return info["model_size_mb"]["file"] + info["kv_cache_mb"]["f16"] + info["graph_mb"]
 
     if needed_mb(n_ctx) > available_memory_mb:
         # Reduce context
@@ -505,38 +505,27 @@ except Exception as e:
 
 ### Timeout Handling
 
+`LLM.cancel()` is safe from any thread. It stops generation, including a long prefill, and the call returns the partial output.
+
 ```python
+import threading
 from cyllama import LLM, GenerationConfig
-import signal
-from contextlib import contextmanager
 
-class TimeoutError(Exception):
-    pass
+gen = LLM("models/llama.gguf")
 
-@contextmanager
-def time_limit(seconds):
-    def signal_handler(signum, frame):
-        raise TimeoutError("Timed out")
-    signal.signal(signal.SIGALRM, signal_handler)
-    signal.alarm(seconds)
+def generate_with_timeout(prompt: str, timeout_seconds: float = 30) -> str:
+    timer = threading.Timer(timeout_seconds, gen.cancel)
+    timer.start()
     try:
-        yield
+        return gen(prompt, config=GenerationConfig(max_tokens=200)).text
     finally:
-        signal.alarm(0)
-
-def generate_with_timeout(prompt: str, timeout_seconds: int = 30) -> str:
-    gen = LLM("models/llama.gguf")
-    config = GenerationConfig(max_tokens=200)
-
-    try:
-        with time_limit(timeout_seconds):
-            return gen(prompt, config=config).text
-    except TimeoutError:
-        return "Generation timed out"
+        timer.cancel()
 
 # Usage
 result = generate_with_timeout("Generate a very long essay", timeout_seconds=10)
 ```
+
+See [Cancelling](cancelling.md).
 
 ### Validation and Sanitization
 

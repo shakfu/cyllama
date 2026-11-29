@@ -4,7 +4,7 @@ This document describes how cyllama manages LLM contexts and resources for optim
 
 ## Overview
 
-The `LLM` class manages the lifecycle of llama.cpp contexts, which hold the KV cache and other state needed for text generation. Starting with v0.1.14, contexts are intelligently cached and reused to avoid unnecessary allocation overhead.
+The `LLM` class manages the lifecycle of llama.cpp contexts, which hold the KV cache and other state needed for text generation. `LLM` keeps one context and reuses it across calls to avoid allocation overhead.
 
 ## Context Lifecycle
 
@@ -46,6 +46,7 @@ When a context is reused, `LLM` keeps the KV entries for the longest prefix the 
 The whole KV cache is cleared with `kv_cache_clear()` when:
 
 - the prompts share no prefix, or
+
 - the model cannot trim its cache (recurrent models).
 
 ## Resource Management
@@ -211,16 +212,6 @@ print(f"Conv 2: {response2}")
 
 llm.close()
 ```
-
-## Comparison with Previous Behavior
-
-| Aspect | Before v0.1.14 | Current |
-|--------|---------------|----------|
-| Context per generation | New context created | Reused when size permits |
-| KV cache management | Discarded with context | Shared prompt prefix kept; rest cleared |
-| Resource cleanup | Implicit (GC) | Explicit `close()` + context manager |
-| Memory efficiency | Lower | Higher |
-| Generation latency | Higher (allocation) | Lower (reuse) |
 
 ## Troubleshooting
 

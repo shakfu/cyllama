@@ -80,7 +80,7 @@ Interactive mode streams tokens by default. Single-turn mode (`-p`) buffers the 
 | `--seed` | int | 4294967295 | Random seed (0xFFFFFFFF = random) |
 | `--stream` | flag | | Stream tokens in single-turn mode (`-p`) |
 | `--no-stream` | flag | | Buffer full response in interactive mode |
-| `--json` | flag | | Output as JSON with stats |
+| `--json` | flag | | Output as JSON with stats (requires `-p`) |
 | `--stats` | flag | | Show session statistics on exit |
 | `--verbose` | flag | | Enable verbose logging |
 
@@ -224,6 +224,8 @@ cyllama server -m models/llama.gguf --port 9090 --server-type python
 | `--api-key-file` | string | | File holding the API key clients must send as `Authorization: Bearer <key>`; overrides `CYLLAMA_API_KEY` |
 
 Both server types stream chat completions when the request sets `"stream": true`. Each slot uses physical cores divided by `--n-parallel` as its thread count.
+
+Request fields default as in llama-server: `temperature` 0.8, `top_k` 40, `top_p` 0.95, `min_p` 0.05, a random `seed`, and `max_tokens` up to the context size.
 
 ---
 
@@ -403,7 +405,7 @@ cyllama sd video -m models/wan.gguf -p "a cat walking" --video-frames 16 --fps 2
 
 ### Common Model Options
 
-All generation subcommands (`txt2img`, `img2img`, `inpaint`, `controlnet`) share:
+All generation subcommands (`txt2img`, `img2img`, `inpaint`, `controlnet`, `video`) share:
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
@@ -464,6 +466,8 @@ All generation subcommands (`txt2img`, `img2img`, `inpaint`, `controlnet`) share
 | `-i, --init-img` | string | | Path to init image |
 | `--end-img` | string | | Path to end image (for flf2v) |
 | `--moe-boundary` | float | 0.875 | MoE boundary for Wan2.2 |
+
+`video` has no `-b`, `--clip-skip`, `--slg-scale`, VAE tiling or preview options. Its `-W`/`-H` default to 512.
 
 ### Sampler Options
 
@@ -604,7 +608,7 @@ cyllama agent run -m models/llama.gguf -f task.txt --enable-shell
 
 #### acp
 
-Run an agent with MCP (Model Context Protocol) servers.
+Start an ACP (Agent Client Protocol) server for editor integration. It speaks JSON-RPC over stdio and can connect MCP (Model Context Protocol) servers.
 
 ```bash
 cyllama agent acp -m models/llama.gguf --mcp-stdio "calc:python:calc_server.py"
@@ -616,7 +620,7 @@ cyllama agent acp -m models/llama.gguf --mcp-http "api:http://localhost:3000"
 | `-m, --model` | string | (required) | Path to GGUF model |
 | `--inner-agent` | choice | react | `react` (free-text actions) or `constrained` (grammar-constrained JSON tool calls) |
 | `--mcp-stdio` | string | | MCP server via stdio `name:command:arg1:...` (repeatable) |
-| `--mcp-http` | string | | MCP server via HTTP `name:url` (repeatable) |
+| `--mcp-http` | string | | MCP server via Streamable HTTP `name:url` (repeatable) |
 | `--session-storage` | choice | memory | Session storage: `memory`, `file`, `sqlite` |
 | `--session-path` | string | | Path for file/sqlite session storage |
 | `--system-prompt` | string | | Custom system prompt |
@@ -692,13 +696,16 @@ No arguments.
 
 ## Advanced: python -m cyllama.llama.cli
 
-Low-level llama.cpp CLI with full parameter control. Not exposed through the unified `cyllama` command.
+Low-level port of llama.cpp's `llama-completion` (formerly `llama-cli`) with full parameter control. Not exposed through the unified `cyllama` command. Flags follow llama-completion; flags it does not have are rejected.
 
 ```bash
-python -m cyllama.llama.cli -m models/llama.gguf -p "Hello" -n 128
-python -m cyllama.llama.cli -m models/llama.gguf -cnv   # conversation mode
-python -m cyllama.llama.cli -m models/llama.gguf -i      # interactive mode
+python -m cyllama.llama.cli -m models/llama.gguf -p "Hello" -n 128 -no-cnv           # plain completion
+python -m cyllama.llama.cli -m models/llama.gguf -p "Hello" -n 128 -no-cnv --temp 0  # greedy
+python -m cyllama.llama.cli -m models/llama.gguf -sys "You are a helpful assistant"  # chat
+python -m cyllama.llama.cli -m models/llama.gguf -i -no-cnv -p "User:" -r "User:"     # interactive, raw text
 ```
+
+Conversation mode is on by default when the model has a chat template, as upstream: `-p` becomes the first user turn and the CLI then reads further turns from stdin. Pass `-no-cnv` for plain completion, or `-st` to answer `-p` and exit.
 
 ### Model Parameters
 
@@ -715,19 +722,22 @@ python -m cyllama.llama.cli -m models/llama.gguf -i      # interactive mode
 | `-c, --ctx-size` | int | 4096 | Context size |
 | `-b, --batch-size` | int | 2048 | Batch size for prompt processing |
 | `--ubatch` | int | 512 | Physical batch size |
-| `--keep` | int | 0 | Tokens to keep from initial prompt |
-| `--chunks` | int | -1 | Max chunks to process (-1 = unlimited) |
-| `--grp-attn-n` | int | 1 | Group-attention factor |
-| `--grp-attn-w` | int | 512 | Group-attention width |
+| `--keep` | int | 0 | Prompt tokens kept on a context shift (-1 = all) |
+| `--ctx-shift, --context-shift` | flag | off | On a full context, discard half the tokens after `--keep` and continue |
+| `--no-context-shift` | flag | | Stop when the context is full |
+| `-gan, --grp-attn-n` | int | 1 | Self-extend group factor |
+| `-gaw, --grp-attn-w` | int | 512 | Self-extend group width, a multiple of `-gan` |
+| `-nkvo, --no-kv-offload` | flag | | Keep the KV cache and KQV ops on the CPU |
+| `--no-flash-attn` | flag | | Disable flash attention (default: auto) |
 
 ### GPU Parameters
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `-ngl, --n-gpu-layers` | int | -1 | GPU layers (-1 = default) |
-| `--main-gpu` | int | 0 | GPU for scratch and small tensors |
-| `--tensor-split` | string | | Tensor split ratios across GPUs |
-| `--split-mode` | choice | layer | Split mode: `none`, `layer`, `row` |
+| `-mg, --main-gpu` | int | 0 | GPU for the model (split mode `none`) or for intermediate results and KV (`row`) |
+| `-ts, --tensor-split` | N0,N1,... | | Proportion of the model per GPU, e.g. `3,1` |
+| `-sm, --split-mode` | choice | layer | `none`, `layer`, `row`, `tensor` |
 
 ### CPU Parameters
 
@@ -743,29 +753,30 @@ python -m cyllama.llama.cli -m models/llama.gguf -i      # interactive mode
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `-n, --n-predict` | int | -1 | Tokens to predict (-1 = inf, -2 = fill context) |
-| `--top-k` | int | 40 | Top-k sampling |
-| `--top-p` | float | 0.95 | Top-p sampling |
-| `--min-p` | float | 0.05 | Min-p sampling |
-| `--tfs` | float | 1.0 | Tail free sampling |
+| `-n, --n-predict` | int | -1 | Tokens to predict (-1 = until EOG or a full context, -2 = until the context fills) |
+| `--top-k` | int | 40 | Top-k sampling (0 = disabled) |
+| `--top-p` | float | 0.95 | Top-p sampling (1.0 = disabled) |
+| `--min-p` | float | 0.05 | Min-p sampling (0.0 = disabled) |
 | `--typical` | float | 1.0 | Locally typical sampling |
-| `--repeat-last-n` | int | 64 | Tokens considered for repeat penalty |
-| `--repeat-penalty` | float | 1.1 | Repeat penalty |
+| `--repeat-last-n` | int | 64 | Tokens considered for repeat penalty (0 = disabled, -1 = context size) |
+| `--repeat-penalty` | float | 1.0 | Repeat penalty (1.0 = disabled) |
 | `--frequency-penalty` | float | 0.0 | Frequency penalty |
 | `--presence-penalty` | float | 0.0 | Presence penalty |
-| `--mirostat` | int | 0 | Mirostat mode (0=off, 1, 2) |
+| `--mirostat` | choice | 0 | Mirostat mode: `0` (off), `1`, `2` |
 | `--mirostat-lr` | float | 0.1 | Mirostat learning rate |
 | `--mirostat-ent` | float | 5.0 | Mirostat target entropy |
-| `-l, --logit-bias` | string | | Logit bias (`TOKEN+BIAS` or `TOKEN-BIAS`) |
-| `--temp` | float | 0.8 | Temperature |
-| `--seed` | int | -1 | Random seed |
+| `-l, --logit-bias` | string | | Logit bias (`TOKEN+BIAS` or `TOKEN-BIAS`, repeatable) |
+| `--temp` | float | 0.8 | Temperature (0 = greedy) |
+| `--seed` | int | -1 | Random seed (< 0 = random) |
+
+The sampler chain follows llama-cli's default order: logit bias, penalties, top-k, typical, top-p, min-p, temperature, then dist (greedy at `--temp 0`). `--mirostat 1|2` replaces everything after the logit bias with temperature and mirostat.
 
 ### RoPE Parameters
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--rope-freq-base` | float | 0.0 | RoPE base frequency |
-| `--rope-freq-scale` | float | 0.0 | RoPE frequency scale |
+| `--rope-freq-base` | float | (from model) | RoPE base frequency |
+| `--rope-freq-scale` | float | (from model) | RoPE frequency scale |
 | `--yarn-ext-factor` | float | -1.0 | YaRN extrapolation mix |
 | `--yarn-attn-factor` | float | 1.0 | YaRN magnitude scale |
 | `--yarn-beta-fast` | float | 32.0 | YaRN low correction dim |
@@ -776,13 +787,13 @@ python -m cyllama.llama.cli -m models/llama.gguf -i      # interactive mode
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `-p, --prompt` | string | | Prompt text |
+| `-p, --prompt` | string | | Prompt text; the first user turn in conversation mode |
 | `-f, --file` | string | | Prompt file |
-| `-e, --escape` | flag | | Process escape sequences |
-| `--prompt-cache` | string | | Prompt cache file path |
-| `--prompt-cache-all` | flag | | Save/load full prompt cache |
-| `--prompt-cache-ro` | flag | | Read-only prompt cache |
-| `--verbose-prompt` | flag | | Print prompt before generation |
+| `-e, --escape` | flag | | Process escape sequences in the prompt and user input |
+| `--prompt-cache` | string | | State file: reuses the prompt prefix it shares with this run, and is written when nothing matched |
+| `--prompt-cache-all` | flag | | Also save the generated text to the state file (not with `-i`) |
+| `--prompt-cache-ro` | flag | | Read the state file, never write it |
+| `--verbose-prompt` | flag | | Print prompt tokens before generation |
 
 ### Interactive / Chat Parameters
 
@@ -790,20 +801,20 @@ python -m cyllama.llama.cli -m models/llama.gguf -i      # interactive mode
 |------|------|---------|-------------|
 | `-i, --interactive` | flag | | Interactive mode |
 | `--interactive-first` | flag | | Interactive mode, wait for input immediately |
-| `-ins, --instruct` | flag | | Instruction mode (Alpaca-style) |
-| `-cnv, --conversation` | flag | | Conversation mode |
-| `--no-cnv` | flag | | Disable conversation mode |
-| `--single-turn` | flag | | Single-turn conversation |
-| `--chat-template` | string | | Chat template name |
-| `--sys, --system-prompt` | string | | System prompt |
-| `--use-jinja` | flag | | Use Jinja2 for chat templates |
-| `-r, --reverse-prompt` | string | | Stop at this string, return control |
-| `--in-prefix` | string | | Prefix for user inputs |
-| `--in-suffix` | string | | Suffix for user inputs |
-| `--in-prefix-bos` | flag | | BOS before user inputs |
-| `--multiline-input` | flag | | Allow multiline input |
-| `--simple-io` | flag | | Simplified I/O for subprocesses |
-| `--color` | flag | | Colorized output |
+| `-cnv, --conversation` | flag | auto | Conversation mode: apply the chat template, read turns from stdin |
+| `-no-cnv, --no-cnv, --no-conversation` | flag | | Disable conversation mode |
+| `-st, --single-turn` | flag | | One conversation turn, then exit |
+| `-sys, --sys, --system-prompt` | string | | System prompt |
+| `--chat-template` | string | (model) | Built-in template name, or a Jinja template |
+| `--jinja` / `--no-jinja` | flag | jinja | Render templates with Jinja, or with llama.cpp's built-in formatter |
+| `-r, --reverse-prompt` | string | | Stop at this string; in interactive mode return control (repeatable) |
+| `--in-prefix` | string | | Prefix for user inputs; disables the chat template |
+| `--in-suffix` | string | | Suffix for user inputs; disables the chat template |
+| `--in-prefix-bos` | flag | | BOS before user inputs; disables the chat template |
+| `-mli, --multiline-input` | flag | | Lines join until one ends in `\` or `/` |
+| `-co, --color` | on/off/auto | auto | Color the prompt and user input; auto colors a terminal |
+
+In interactive mode a trailing `\` continues the input on the next line and a trailing `/` ends it; an empty line returns control to the model.
 
 ### Other Parameters
 
@@ -812,14 +823,6 @@ python -m cyllama.llama.cli -m models/llama.gguf -i      # interactive mode
 | `--embedding` | flag | | Embedding mode |
 | `--display-prompt` | flag | | Print prompt |
 | `--no-display-prompt` | flag | | Don't print prompt |
-| `--ctx-shift` | flag | | Enable context shifting |
-| `--no-cache` | flag | | Disable KV cache |
-| `--no-kv-offload` | flag | | Disable KV offload |
-| `--no-flash-attn` | flag | | Disable flash attention |
 | `--no-perf` | flag | | Disable performance metrics |
-| `--timing` | flag | | Print timing info |
-| `--log-disable` | flag | | Disable all logs |
-| `--log-enable` | flag | | Enable logs |
-| `--log-file` | string | | Log filename |
-| `--log-new` | flag | | Don't resume previous log |
-| `--log-append` | flag | | Append to existing log |
+| `--log-disable` | flag | | Silence llama.cpp log messages (logged to stderr by default) |
+| `--log-file` | string | | Also write llama.cpp log messages to this file |

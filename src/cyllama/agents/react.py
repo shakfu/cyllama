@@ -894,8 +894,9 @@ Begin!"""
 
         # Try parsing
         try:
-            args = json.loads(fixed_str)
-            return self._convert_escape_sequences(args)
+            # json.loads already decoded the escapes; a second pass would turn "C:\\new" into a newline.
+            parsed: Dict[str, Any] = json.loads(fixed_str)
+            return parsed
         except json.JSONDecodeError as e:
             # Try single-quote to double-quote conversion
             try:

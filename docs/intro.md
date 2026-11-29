@@ -18,7 +18,7 @@ Unlike other Python LLM libraries that require PyTorch, TensorFlow, or other hea
 
 cyllama wraps the C++ libraries with Cython extension modules:
 
-- GPU acceleration via Metal (macOS), CUDA (NVIDIA), Vulkan (cross-platform)
+- GPU acceleration via Metal (macOS), CUDA (NVIDIA), ROCm (AMD), Vulkan (cross-platform), SYCL (Intel)
 
 - Efficient memory management with KV caching
 
@@ -49,7 +49,9 @@ This documentation is organized into several parts:
 
 **Stable-Diffusion.cpp** - Image generation from text prompts, supporting SD 1.x/2.x, SDXL, SD3, FLUX, and video generation models.
 
-**Agents** - A zero-dependency agent framework with three architectures: `ReActAgent` for general-purpose tasks, `ConstrainedAgent` for grammar-enforced tool calls, and `ContractAgent` for runtime verification.
+**Agents** - A zero-dependency agent framework with three architectures: `ReActAgent` for general-purpose tasks, `ConstrainedAgent` for grammar-enforced tool calls, and `ContractAgent` for runtime verification. It also provides a DAG workflow runtime, an MCP client, and an ACP server for editors.
+
+**RAG** - Retrieval-augmented generation with local embeddings, pluggable vector stores, hybrid search, and reranking.
 
 ## Getting Started
 

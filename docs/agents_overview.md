@@ -233,6 +233,8 @@ Thought: I now know the answer
 Answer: [final answer]
 ```
 
+`Action:` and `Answer:` must start a line. An action's arguments may span several lines. Strict JSON arguments are decoded once, as `json.loads` does.
+
 **Reference:** [ReAct: Synergizing Reasoning and Acting in Language Models](https://arxiv.org/abs/2210.03629)
 
 **Usage:**
@@ -470,7 +472,7 @@ Under OBSERVE policy each failing predicate surfaces its own `CONTRACT_VIOLATION
 | `estimated_prompt_chars` | `int` | Sum of all event content lengths (cheap proxy for context size) |
 | `consecutive_same_observation` | `int` | Stuck-loop detection beyond the built-in detector |
 
-The new fields enable invariants with no schema substitute: time budgets, prompt-budget caps, and "the agent keeps producing the same observation" detection.
+These fields enable invariants with no schema substitute: time budgets, prompt-budget caps, and "the agent keeps producing the same observation" detection.
 
 **Violation Handler:**
 
@@ -715,7 +717,7 @@ flow.set_entry("classify")
 result = flow.run(query="What is the capital of France?")
 ```
 
-Capabilities (Phases 1-5, all landed):
+Capabilities:
 
 - **Layer B + Layer C** -- explicit StateGraph or decorator sugar; the two coexist on the same `Workflow` and interop freely.
 
@@ -733,11 +735,11 @@ Capabilities (Phases 1-5, all landed):
 
 - **Sub-workflows** -- `workflow_node(inner, name="research")` wraps one workflow as a node in another; inner events forwarded with source/parent_event_id rewriting.
 
-- **Visualization** -- `flow.to_mermaid()` / `flow.to_dot()` render the graph for docs; `flow.dry_run()` returns a `DryRunPlan` showing topological levels without executing.
+- **Visualization** -- `flow.to_mermaid()` / `flow.to_dot()` render the graph for docs; `flow.dry_run()` returns a `DryRunPlan` showing topological levels without executing. A router without `edge_map` is drawn with dashed `(dynamic)` edges to the nodes it can reach: non-entry nodes with no static predecessor.
 
 - **Typed state** -- `Workflow[State]` is a PEP 484 generic; pass a `TypedDict` to `Workflow(StateSchema)` for static type-checking of state access.
 
-For the full design and per-phase landing notes, see [`agents/workflow.md`](agents/workflow.md). The pattern catalog in [`agents/patterns.md`](agents/patterns.md) §9 documents the workflow / state-machine pattern.
+For the full design, see [`agents/workflow.md`](agents/workflow.md). The pattern catalog in [`agents/patterns.md`](agents/patterns.md) section 9 documents the workflow / state-machine pattern.
 
 ## Events and Results
 
@@ -809,6 +811,7 @@ print(f"Iterations: {metrics.iterations}")
 print(f"Tool calls: {metrics.tool_calls}")
 print(f"Generation time: {metrics.generation_time_ms}ms")
 print(f"Tool time: {metrics.tool_time_ms}ms")
+print(f"Tokens generated: {metrics.tokens_generated}")
 print(f"Loop detected: {metrics.loop_detected}")
 print(f"Errors: {metrics.error_count}")
 ```
@@ -1035,8 +1038,8 @@ asyncio.run(main())
 | `max_iterations` | `int` | `10` | Maximum iterations |
 | `verbose` | `bool` | `False` | Print output |
 | `detect_loops` | `bool` | `True` | `AsyncReActAgent` only |
-| `max_consecutive_same_action` | `int` | `3` | `AsyncReActAgent` only (sync default: 2) |
-| `max_consecutive_same_tool` | `int` | `5` | `AsyncReActAgent` only (sync default: 4) |
+| `max_consecutive_same_action` | `int` | `2` | `AsyncReActAgent` only |
+| `max_consecutive_same_tool` | `int` | `4` | `AsyncReActAgent` only |
 
 Not available on the async wrappers: `max_context_chars` (both), and `format`, `allow_reasoning`, `use_cache`, `detect_loops` and the loop thresholds on `AsyncConstrainedAgent`.
 
@@ -1073,15 +1076,21 @@ async def parallel_agents():
 
 `ACPAgent` (and `serve_acp`) implement the [Agent Client Protocol](https://agentclientprotocol.com/protocol/schema), version 1, for editor integration (Zed, Neovim, ...).
 
-- Supported: `initialize`, `session/new` (with stdio MCP servers), `session/load` (replays the conversation), `session/prompt` (text, embedded resources, resource links), `session/cancel` (aborts generation in flight) and `session/set_mode`.
+- Supported: `initialize`, `session/new` (with stdio MCP servers), `session/load` (replays the conversation), `session/prompt` (text, embedded resources, resource links), `session/cancel` (aborts generation in flight and drops the session's queued prompts) and `session/set_mode`.
 
 - The agent sees earlier turns of the session with each prompt, up to 8000 characters.
 
-- `read_file`, `write_file` and `run_command` are offered only when the client advertises `fs.readTextFile`, `fs.writeTextFile` and `terminal`. `edit_file` needs both fs capabilities. Writes, edits and commands ask the user through `session/request_permission` first; relative paths resolve against the session's `cwd`.
+- `read_file`, `write_file` and `run_command` are offered only when the client advertises `fs.readTextFile`, `fs.writeTextFile` and `terminal`. `edit_file` needs both fs capabilities. Writes, edits and commands ask the user through `session/request_permission` first. `read_file` does not ask; its result reaches only the model.
+
+- File paths resolve against the session's `cwd` and must stay inside it. An absolute path, `..` or a symlink that leads outside is refused with an error, before any permission request.
 
 - `write_file` creates new files only; it refuses a path that exists. `edit_file(path, old_text, new_text)` changes existing files by replacing one exact occurrence of `old_text`. Both fail without asking the user when they cannot apply: `old_text` missing or occurring more than once, or the file existing. A client that advertises write but not read gets `write_file` unchecked, since existence cannot be tested.
 
 - The inner agent is `ReActAgent` by default. `--inner-agent constrained` (`inner_agent_type="constrained"`) uses `ConstrainedAgent`, whose tool calls are grammar-constrained JSON and so always parse. Small models often write ReAct actions that do not.
+
+- A cancel during a tool call closes that call with a final `tool_call_update` of status `failed`. ACP has no cancelled status.
+
+- Errors use JSON-RPC codes: -32001 for an unknown session, -32602 for a missing or bad parameter, -32603 for anything else. A handler raises `cyllama.agents.jsonrpc.RpcError(code, message)` to choose the code.
 
 - Not supported: image and audio prompts, plans, HTTP MCP servers in `session/new`, authentication methods. The `--mcp-http` CLI flag does connect HTTP servers at startup.
 

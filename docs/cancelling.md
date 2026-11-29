@@ -1,6 +1,6 @@
 # Cancelling long-running calls
 
-Generation, transcription, and image synthesis all enter a long native call where Python's default `KeyboardInterrupt` is deferred until the call returns. cyllama exposes a uniform cancellation surface so Ctrl-C (or a programmatic request) takes effect promptly:
+Generation, transcription, and image synthesis all enter a long native call where Python's default `KeyboardInterrupt` is deferred until the call returns. cyllama exposes one cancellation api so Ctrl-C (or a programmatic request) takes effect promptly:
 
 | Subsystem | Cancellation | Mechanism |
 |---|---|---|
@@ -211,8 +211,8 @@ The CLI (`python -m cyllama.sd`) stops on Ctrl-C via process isolation. `txt2img
 
 - **Memory model.** The C flag is a plain `bint`, not a C11 atomic. Aligned word writes are atomic on every CPU cyllama targets; a stale read just delays cancellation by one op poll. This is acceptable for a one-shot "abort now" signal.
 
-- **Custom abort callbacks.** `LLM` auto-installs the cancel callback on every context creation. Calling `LlamaContext.set_abort_callback()` with a Python callable overrides it. To combine user logic with cancellation, consult `ctx.cancel` (or your own state) inside that Python callback.
+- **Custom abort callbacks.** `LLM` auto-installs the cancel callback on every context creation. Calling `LlamaContext.set_abort_callback()` with a Python callable overrides it. It raises `RuntimeError` during a decode, so set it between calls. To combine user logic with cancellation, consult `ctx.cancel` (or your own state) inside that Python callback.
 
-- **Whisper concurrency.** `cancel()` only sets a flag, so it is safe to call from a signal handler or another thread while `full()` runs. A `WhisperContext` is otherwise not thread-safe (`full()` raises on concurrent use); see [Threading](threading.md).
+- **Concurrency.** `cancel()` and the `LlamaContext.cancel` setter only set a flag. They take no busy guard, so they are safe from a signal handler or another thread during a call. Other calls on the same `LLM`, `LlamaContext` or `WhisperContext` raise `RuntimeError` while a call runs, and so does `close()`. Cancel, wait for the call to return, then close. See [Threading](threading.md).
 
 - **Stable Diffusion.** `SDContext.cancel()` works from another thread, but Ctrl-C reaches only the CLI. See [Stable Diffusion](#stable-diffusion) above.

@@ -44,9 +44,17 @@ def build_sampler(
         sampler.add_grammar(vocab, grammar[0], grammar[1])
     sampler.add_suppress_tokens(vocab)
 
+    if config.mirostat in (1, 2):
+        # Mirostat owns temperature and selection; upstream adds no penalty or truncation links.
+        sampler.add_temp(config.temperature)
+        if config.mirostat == 1:
+            sampler.add_mirostat(vocab.n_vocab, config.seed, config.mirostat_tau, config.mirostat_eta, 100)
+        else:
+            sampler.add_mirostat_v2(config.seed, config.mirostat_tau, config.mirostat_eta)
+        return sampler
+
     # libllama clamps a negative penalty or DRY window to 0, which disables it;
     # GenerationConfig documents -1 as "whole context", so resolve it here.
-    # Penalties and DRY shape logits before truncation and selection.
     if (
         config.repeat_penalty != 1.0 or config.frequency_penalty != 0.0 or config.presence_penalty != 0.0
     ) and config.penalty_last_n != 0:
@@ -68,25 +76,18 @@ def build_sampler(
         )
 
     if config.temperature == 0.0:
+        # Upstream keeps the truncation links and ends in greedy; they cannot remove the top token.
         sampler.add_greedy()
-    elif config.mirostat == 1:
-        # Mirostat owns temperature and selection; upstream skips truncation samplers.
-        sampler.add_temp(config.temperature)
-        sampler.add_mirostat(vocab.n_vocab, config.seed, config.mirostat_tau, config.mirostat_eta, 100)
-    elif config.mirostat == 2:
-        sampler.add_temp(config.temperature)
-        sampler.add_mirostat_v2(config.seed, config.mirostat_tau, config.mirostat_eta)
-    elif config.top_n_sigma >= 0.0:
-        # Top-n-sigma thresholds on the logits' own spread, in place of top_k/top_p/min_p.
+        return sampler
+    # common_sampler_init order (common.h): top-n-sigma, top-k, top-p, min-p, temp, with min_keep 0.
+    # typical-p and XTC are omitted: GenerationConfig has no fields for them and their defaults are no-ops.
+    if config.top_n_sigma >= 0.0:
         sampler.add_top_n_sigma(config.top_n_sigma)
-        sampler.add_temp(config.temperature)
-        sampler.add_dist(config.seed)
-    else:
-        sampler.add_min_p(config.min_p, 1)
-        sampler.add_top_k(config.top_k)
-        sampler.add_top_p(config.top_p, 1)
-        sampler.add_temp(config.temperature)
-        sampler.add_dist(config.seed)  # 0xFFFFFFFF (the default) means a random seed
+    sampler.add_top_k(config.top_k)
+    sampler.add_top_p(config.top_p, 0)
+    sampler.add_min_p(config.min_p, 0)
+    sampler.add_temp(config.temperature)
+    sampler.add_dist(config.seed)  # 0xFFFFFFFF (the default) means a random seed
     return sampler
 
 

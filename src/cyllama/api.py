@@ -146,11 +146,10 @@ class GenerationConfig:
         dry_sequence_breakers: Strings that reset DRY's repetition tracking
             (see defaults.py)
         top_n_sigma: Keep tokens within n standard deviations of the top
-            logit, -1.0 = disabled. When enabled it replaces
-            top_k / top_p / min_p, matching upstream (see defaults.py)
+            logit, -1.0 = disabled. Runs before top_k, as upstream (see defaults.py)
         mirostat: Mirostat sampling mode (0 = off, 1 = v1, 2 = v2). When
-            enabled, replaces top_k / top_p / min_p / temp / dist with the
-            mirostat sampler (see defaults.py).
+            enabled, a temp link and the mirostat sampler replace the
+            penalty, DRY, truncation and dist links, as upstream (see defaults.py).
         mirostat_tau: Mirostat target entropy (see defaults.py)
         mirostat_eta: Mirostat learning rate (see defaults.py)
         n_gpu_layers: Number of layers to offload to GPU (see defaults.py)
@@ -368,7 +367,7 @@ class Response:
     Attributes:
         text: The generated text content
         stats: Optional generation statistics (tokens, timing, etc.)
-        finish_reason: Why generation stopped ("stop", "length", "error")
+        finish_reason: Why generation stopped ("stop", "length", "cancelled", "error")
         model: Model identifier/path used for generation
 
     Example:
@@ -658,7 +657,7 @@ class LLM:
         self.verbose = verbose
         self._closed = False
         self._last_stream_stats: Optional[GenerationStats] = None
-        self._last_finish_reason = "stop"  # of the last _generate_stream: "stop" or "length"
+        self._last_finish_reason = "stop"  # of the last _generate_stream: "stop", "length" or "cancelled"
 
         # Concurrent-use guard for the underlying llama.cpp context.
         # llama_context is not thread-safe and we release the GIL during
@@ -1297,7 +1296,9 @@ class LLM:
 
         # sample_tokens ran out of max_tokens, or of context: it returns after a
         # token it cannot decode, so n_prompt + n_sampled then exceeds n_ctx.
-        if not stopped and (n_sampled >= config.max_tokens or n_prompt + n_sampled > ctx.n_ctx):
+        if not stopped and self._cancel_event.is_set():
+            self._last_finish_reason = "cancelled"
+        elif not stopped and (n_sampled >= config.max_tokens or n_prompt + n_sampled > ctx.n_ctx):
             self._last_finish_reason = "length"
 
         # Flush remaining buffer (no stop sequence found). A character cut off

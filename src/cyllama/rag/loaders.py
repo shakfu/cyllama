@@ -579,8 +579,11 @@ class DirectoryLoader(BaseLoader):
         Args:
             glob: Glob pattern for matching files (default: all files)
             loader_mapping: Map of extension to loader (merged with defaults)
-            recursive: Whether to search recursively
-            exclude: List of glob patterns to exclude
+            recursive: Whether to search recursively; a pattern without "**"
+                is then matched at any depth
+            exclude: Glob patterns to exclude, matched against each file's
+                path relative to the directory from the right ("*.log" also
+                excludes sub/a.log)
         """
         self.glob_pattern = glob
         self.recursive = recursive
@@ -618,7 +621,11 @@ class DirectoryLoader(BaseLoader):
 
         # Get matching files
         if self.recursive:
-            files = list(path.glob(self.glob_pattern))
+            # Path.glob only descends for "**"; rglob applies a plain pattern at any depth.
+            if "**" in self.glob_pattern:
+                files = list(path.glob(self.glob_pattern))
+            else:
+                files = list(path.rglob(self.glob_pattern))
         else:
             # Drop a leading "**/" prefix. lstrip("*/") removed a character set:
             # "**/*.txt" became ".txt" and the default "**/*" became "", which raises.
@@ -627,10 +634,11 @@ class DirectoryLoader(BaseLoader):
                 pattern = pattern[3:]
             files = list(path.glob(pattern if pattern and pattern != "**" else "*"))
 
-        # Filter out excluded patterns
+        # Exclude by right-anchored match on the relative path ("*.log" hits sub/a.log),
+        # plus the root-anchored glob, which handles "**" on Python 3.12.
         for exclude_pattern in self.exclude:
             excluded = set(path.glob(exclude_pattern))
-            files = [f for f in files if f not in excluded]
+            files = [f for f in files if f not in excluded and not f.relative_to(path).match(exclude_pattern)]
 
         # Sort for consistent ordering
         files.sort()

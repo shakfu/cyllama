@@ -314,7 +314,7 @@ All generation functions return `Response` objects that provide structured acces
 ```python
 from cyllama import complete, Response
 
-# Response works like a string for backward compatibility
+# Response works like a string
 response = complete("What is Python?", model_path="models/llama.gguf")
 print(response)  # Just works!
 
@@ -334,7 +334,7 @@ data = response.to_dict()
 json_str = response.to_json(indent=2)
 ```
 
-The `Response` class implements string-like behavior, so existing code continues to work:
+The `Response` class implements string-like behavior:
 
 ```python
 # String operations all work
@@ -507,7 +507,7 @@ python tests/examples/speculative_example.py --target models/Qwen3-4B-Q8_0.gguf 
     --draft models/Qwen3-0.6B-Q8_0.gguf --bench 3
 ```
 
-The `Speculative` class is deprecated and will be removed in the next release.
+The `Speculative` class is deprecated and will be removed in a future release.
 
 ### Memory Estimation
 
@@ -525,7 +525,7 @@ print(f"KV cache for those layers: {estimate.vram_kv / 1024**2:.0f} MB")
 # Memory needs without a GPU budget (returns a dict)
 memory_info = estimate_memory_usage("models/llama.gguf", ctx_size=2048)
 
-print(f"Model size (q8_0): {memory_info['model_size_mb']['q8_0']} MB")
+print(f"Model weights: {memory_info['model_size_mb']['file']} MB")
 print(f"KV cache (f16): {memory_info['kv_cache_mb']['f16']} MB")
 print(f"Compute graph: {memory_info['graph_mb']} MB")
 ```

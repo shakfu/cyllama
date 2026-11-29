@@ -32,9 +32,13 @@
 
 - **ContractAgent** - Pre/post conditions on tools (C++26-inspired contracts)
 
+- **Workflow** - DAG workflows over agents and functions (`cyllama.agents.workflow`)
+
 ## Additional Capabilities
 
 - **Speculative decoding** - draft/verify with a draft model (`tests/examples/speculative_example.py`)
+
+- **RAG** - Local embeddings, pluggable vector stores, hybrid search, reranking
 
 - **GGUF utilities** - Read/write model metadata
 

@@ -40,6 +40,7 @@ cyllama at 816 has none of these, so nothing is lost relative to today. This is 
 ## Verification done (2026-09-21, against `master-889-c678dfe`)
 
 1. Fork-only symbols. Every `ggml_*` identifier called in `src/` was compared against `build/llama.cpp/ggml/include/*.h` and `src/ggml-impl.h`. Excluding SD's own `ggml_ext_*` helpers, 3 functions are missing: `ggml_mul_mat_i8_tensorwise`, `ggml_quantize_i8_convrot`, `ggml_sage_attn`. `GGML_TYPE_F8_*` is also missing. All 5 call sites sit inside `#ifndef SD_USE_UPSTREAM_GGML`:
+
    - `src/core/ggml_extend.cpp` (2 sites)
 
    - `src/pipeline/diffusion_engine.cpp`
@@ -51,6 +52,7 @@ cyllama at 816 has none of these, so nothing is lost relative to today. This is 
 2. `GGML_MAX_NAME` is still 160 (`CMakeLists.txt:326`). This matches `StableDiffusionCppBuilder.GGML_MAX_NAME`.
 
 3. cyllama patches, checked with `git apply --check`:
+
    - `stable-diffusion.cpp-msvc-bigobj.patch`: applies.
 
    - `stable-diffusion.cpp-conditioner-compute-failure.patch`: fails.
@@ -66,6 +68,7 @@ Nothing was built or run.
 1. **Pin.** Set `SDCPP_VERSION` to `master-884-008ca5b` or later in both branches of `STABLE_BUILD`. Replace the "Ceiling" comment.
 
 2. **Configure.** In `StableDiffusionCppBuilder.build()`, when `uses_shared_ggml()`:
+
    - pass `SD_USE_UPSTREAM_GGML=ON`;
 
    - pass `SD_GGML_SOURCE_DIR=<project.src>/llama.cpp/ggml`;
@@ -79,6 +82,7 @@ Nothing was built or run.
 3. **Patches.** Rebase `conditioner-compute-failure` and `graph-cut-budget-clamp` onto the split `ggml_extend.h`/`.cpp`. Re-check the `LLMEmbedder` hunks against the current line numbers.
 
 4. **Bindings.** `include/stable-diffusion.h` changed between 816 and 889:
+
    - `sd_type_t`: adds `SD_TYPE_Q2_0 = 42`, `SD_TYPE_F8_E4M3 = 43`, `SD_TYPE_F8_E5M2 = 44`. `SD_TYPE_COUNT` goes from 42 to 45.
 
    - New enum values: `SD_LOG_VERBOSE`, `LLADA_IMAGE_SCHEDULER`, `SENSENOVA_U1_FLOW_PRED`.

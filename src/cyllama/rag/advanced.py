@@ -10,7 +10,7 @@ This module provides:
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, AsyncIterator, Iterator
 
@@ -319,7 +319,8 @@ def create_rag_tool(
         Returns:
             Formatted search results from the knowledge base
         """
-        config = RAGConfig(top_k=top_k)
+        # Override top_k only; keep reranker, threshold and the rest of rag.config.
+        config = replace(rag.config, top_k=top_k)
         results = rag.retrieve(query, config=config)
 
         if not results:
@@ -913,7 +914,8 @@ async def async_search_knowledge(
     Returns:
         Formatted search results
     """
-    config = RAGConfig(top_k=top_k)
+    # Override top_k only; the reranker, threshold and other settings still apply.
+    config = replace(rag._rag.config, top_k=top_k)
     results = await rag.retrieve(query, config=config)
 
     if not results:

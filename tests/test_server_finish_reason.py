@@ -1,4 +1,4 @@
-"""Server finish_reason ("stop" vs "length") and top_p passthrough, shared by both servers."""
+"""Server finish_reason ("stop" vs "length") and top_p default, shared by both servers."""
 
 import gc
 from unittest.mock import Mock
@@ -59,10 +59,10 @@ def test_sse_final_chunk_uses_generator_return():
     assert _last_finish(p for p in ["a"]) == "stop"  # a generator that returns None
 
 
-def test_top_p_defaults_to_openai_one():
-    # 0.9 was the default but was never applied; honouring it would change requests that omit top_p
-    assert parse_chat_request({"messages": [{"role": "user", "content": "x"}]}, ServerConfig("m.gguf")).top_p == 1.0
-    assert ChatRequest(messages=[]).top_p == 1.0
+def test_top_p_defaults_to_llama_server():
+    # llama-server's default (common_params_sampling.top_p), not OpenAI's 1.0
+    assert parse_chat_request({"messages": [{"role": "user", "content": "x"}]}, ServerConfig("m.gguf")).top_p == 0.95
+    assert ChatRequest(messages=[]).top_p == 0.95
 
 
 def test_non_stream_stop_string_overrides_length():

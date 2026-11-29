@@ -224,7 +224,7 @@ params.vae_format = VaeFormat.AUTO            # VAE format (AUTO = detect from m
 params.conditioning_cache_size = 4            # Cached conditioning entries; 0 disables, negative raises ValueError
 params.model_args = "chroma_use_dit_mask=0"   # Extra key=value loader args (Chroma, Qwen-Image)
 
-# Memory placement (replaces the removed per-component CPU-offload flags)
+# Memory placement
 params.max_vram = None                        # GiB per device: "N" cap, "-N" leave N free, "0"/None live free VRAM
 params.backend = None                         # Compute placement, e.g. "diffusion=cuda0,te=cpu"
 params.params_backend = None                  # Weight placement, e.g. "te=cpu"; "cpu"/"disk" valid
@@ -330,6 +330,9 @@ params.set_mask_image(mask_img)
 
 # Set control image for ControlNet
 params.set_control_image(control_img, strength=0.8)
+
+# A 1-channel (gray) init, end, control, reference or PhotoMaker image is
+# expanded to RGB, and gray+alpha to RGBA, as sd-cli does. The mask stays 1-channel.
 
 # Identity customization
 # Photo Maker (requires SDContextParams.photo_maker_path):

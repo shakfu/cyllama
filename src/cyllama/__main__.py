@@ -381,6 +381,9 @@ def cmd_chat(args: argparse.Namespace) -> int:
             if args.stats:
                 _print_stats_table(response.stats)
     else:
+        if args.json:
+            print("cyllama chat: error: --json requires a prompt (-p)", file=sys.stderr)
+            return 2
         # Interactive mode - delegate to llama.chat
         argv = [
             "cyllama chat",
@@ -413,6 +416,12 @@ def cmd_chat(args: argparse.Namespace) -> int:
             argv.append("--no-stream")
         if args.stats:
             argv.append("--stats")
+        if args.system:
+            argv.append(f"--system={args.system}")  # "=" keeps a leading "-" from reading as a flag
+        if args.template:
+            argv.append(f"--template={args.template}")
+        if args.verbose:
+            argv.append("--verbose")
         sys.argv = argv
         from .llama.chat import main as chat_main
 

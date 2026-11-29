@@ -12,7 +12,7 @@ Recursive character text splitting with configurable chunk size and overlap:
 from cyllama.rag import TextSplitter
 
 splitter = TextSplitter(
-    chunk_size=512,      # Target chunk size in characters
+    chunk_size=512,      # Maximum chunk size in characters, overlap included
     chunk_overlap=50,    # Overlap between chunks
     separators=None,     # Use default separators
     keep_separator=True  # Keep separators in output
@@ -151,6 +151,8 @@ print(documents[0].metadata)
 # {'title': 'My Doc', 'author': 'John', ...}
 ```
 
+The frontmatter must start on the first line. It opens and closes with a line holding only `---` (trailing spaces allowed).
+
 #### JSONLoader
 
 Load JSON files with configurable text extraction:
@@ -216,6 +218,8 @@ loader = DirectoryLoader(glob="**/*.md")  # Pattern to match
 documents = loader.load("docs/")
 print(f"Loaded {len(documents)} documents")
 ```
+
+With `recursive=True` (the default), a pattern without `**` such as `"*.md"` matches at any depth. `exclude` patterns match each file's path relative to the directory, from the right: `"*.log"` also excludes `sub/a.log`, and `"build/*"` excludes files directly inside any `build/` directory.
 
 ### Convenience Functions
 

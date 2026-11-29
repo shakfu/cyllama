@@ -356,7 +356,7 @@ wheel-hip-dynamic:
 	@python scripts/manage.py wheel_repair --backend hip
 
 wheel-opencl-dynamic:
-	@GGML_OPENCL=1 WITH_DYLIB=1 uv build --wheel
+	@GGML_OPENCL=1 WITH_DYLIB=1 SD_USE_VENDORED_GGML=0 uv build --wheel
 	@python scripts/manage.py wheel_repair --backend opencl
 
 # =============================================================================

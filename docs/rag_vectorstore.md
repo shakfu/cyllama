@@ -373,7 +373,7 @@ Source dedup is implemented via per-point payload fields (`content_hash`, `sourc
 
 ### sqlite-vec
 
-`SqliteVecStore` backs the same SQLite-file workflow as the default store, but with [sqlite-vec](https://github.com/asg017/sqlite-vec) (MIT/Apache-2.0). Both are permissively licensed: the vendored `sqlite-vector` is Apache-2.0 from 1.1.2. The adapter builds exhaustive `vec0` tables; it has no ANN index option. It lacks the `dot` metric, `uint8` vectors and `quantize()`. It stores vectors differently, so databases do not carry over between the two.
+`SqliteVecStore` backs the same SQLite-file workflow as the default store, but with [sqlite-vec](https://github.com/asg017/sqlite-vec) (MIT/Apache-2.0). Both are permissively licensed: the vendored `sqlite-vector` is Apache-2.0. The adapter builds exhaustive `vec0` tables; it has no ANN index option. It lacks the `dot` metric, `uint8` vectors and `quantize()`. It stores vectors differently, so databases do not carry over between the two.
 
 ```python
 from cyllama.rag import RAG
@@ -433,7 +433,7 @@ store = PgVectorStore(dimension=384, conn=my_psycopg_connection)  # caller-owned
 | `dot` | `<#>` | score is the plain inner product |
 | `l1` | `<+>` | requires pgvector >= 0.7.0, checked at construction |
 
-Metadata is stored as native `JSONB`, so nested values round-trip with no encoding. Chunks live in `{table_name}`, with `{table_name}_meta` and `{table_name}_sources` alongside; reopening with a different `dimension` or `metric` raises rather than corrupting the table, and the declared `vector(N)` column width is cross-checked against the catalog.
+Metadata is stored as native `JSONB`, so nested values round-trip with no encoding. A failed statement is rolled back and raised as `VectorStoreError`, so the connection stays usable. An empty file still gets its source record and is not re-indexed. Chunks live in `{table_name}`, with `{table_name}_meta` and `{table_name}_sources` alongside; reopening with a different `dimension` or `metric` raises rather than corrupting the table, and the declared `vector(N)` column width is cross-checked against the catalog.
 
 Two pgvector-specific extras sit outside `VectorStoreProtocol` — this is pgvector's answer to `SqliteVectorStore.quantize()`:
 
@@ -457,12 +457,12 @@ Sqlite-specific features (quantization, FTS5 `HybridStore`, raw `store.conn` acc
 
 ## Performance Characteristics
 
-20,000 random unit vectors x 384 dimensions, cosine, k=10, 200 queries, sqlite-vector 1.1.2 on a Ryzen 9 7940HX (AVX-512 kernels):
+20,000 random unit vectors x 384 dimensions, cosine, k=10, 200 queries, sqlite-vector 1.2.0 on a Ryzen 9 7940HX (AVX-512 kernels):
 
 | Search | ms/query | recall@10 |
 |--------|----------|-----------|
-| Exact | 10.9 | 100% |
-| `quantize()` + `preload_quantization()` | 0.49 | 97.4% |
+| Exact | 5.2 | 100% |
+| `quantize()` + `preload_quantization()` | 0.48 | 97.4% |
 
 - Exact search reads every row from SQLite, so its cost grows linearly with row count. Upstream reports 484 ms/query for an exact scan of 1M x 768 vectors in a file-backed database, and 37.6 ms for a preloaded quantized scan ([sqlite-vector CHANGELOG](https://github.com/sqliteai/sqlite-vector/blob/main/CHANGELOG.md)).
 

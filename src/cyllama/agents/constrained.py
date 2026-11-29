@@ -86,6 +86,7 @@ class GrammarConstrainedLLM(LLM):
             assert sampler is not None
 
             ctx.cancel = False
+            self._grammar_tokens_generated = 0
             try:
                 decode_prompt(ctx, prompt_tokens)
             except InterruptedError:
@@ -97,6 +98,7 @@ class GrammarConstrainedLLM(LLM):
             for new_token_id in sample_tokens(
                 ctx, sampler, self.vocab, n_prompt, config.max_tokens, self._cancel_event.is_set
             ):
+                self._grammar_tokens_generated += 1  # read by ConstrainedAgent for AgentMetrics
                 piece = decoder.decode(new_token_id)
                 if piece:
                     output_tokens.append(piece)
@@ -641,10 +643,16 @@ Use tools when needed, then provide a helpful final answer based on the results.
         # production.
         if callable(getattr(self.llm, "generate_with_grammar", None)):
             response = self.llm.generate_with_grammar(prompt, grammar=grammar, grammar_root="root", config=config)
+            n_tokens = getattr(self.llm, "_grammar_tokens_generated", 0)
         else:
             # Fallback for mock LLMs in tests
             result = self.llm(prompt, config=config, stream=False)
             response = str(result)  # Convert Response to string
+            stats = getattr(result, "stats", None)
+            n_tokens = getattr(stats, "generated_tokens", 0)
+        metrics = getattr(self, "_metrics", None)
+        if metrics is not None and isinstance(n_tokens, int):
+            metrics.tokens_generated += n_tokens
 
         # Parse JSON from response
         # Try to extract JSON if wrapped in markdown or other text

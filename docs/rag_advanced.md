@@ -50,6 +50,8 @@ asyncio.run(main())
 | `clear()` | Async clear all |
 | `close()` | Async cleanup |
 
+Operations on one `AsyncRAG` run one at a time. `close()` waits for a running operation to finish. After `close()`, calls raise `RuntimeError`, and a stream suspended across `close()` raises `RuntimeError` when resumed.
+
 ### Using with FastAPI
 
 ```python
@@ -133,6 +135,8 @@ tool = create_rag_tool(
 )
 ```
 
+`top_k` overrides `rag.config.top_k`. The other `rag.config` settings, such as the reranker and `similarity_threshold`, still apply.
+
 ## HybridStore
 
 Combine vector similarity with keyword search using FTS5:
@@ -192,6 +196,8 @@ The `alpha` parameter controls the balance:
 - `alpha=0.0`: Pure keyword search
 
 `threshold` filters vector hits only. FTS5 hits pass through unfiltered, since BM25 and the fused RRF scores are not similarities. A keyword match can therefore appear with low semantic similarity.
+
+A whitespace-only `query_text` skips FTS5 and returns the vector results. Calls on a closed `HybridStore` raise `VectorStoreError`.
 
 ### When to Use Hybrid Search
 
@@ -278,7 +284,7 @@ response = rag.query(
 )
 ```
 
-`rerank=False` (the default) preserves the legacy single-pass retrieval. The same `RerankerProtocol` contract (`score`, `rerank`, `close`) lets you plug in external rerank APIs or sentence-transformers cross-encoders as drop-in replacements for the built-in llama.cpp `Reranker`.
+`rerank=False` (the default) uses single-pass retrieval. The same `RerankerProtocol` contract (`score`, `rerank`, `close`) lets you plug in external rerank APIs or sentence-transformers cross-encoders as drop-in replacements for the built-in llama.cpp `Reranker`.
 
 ## Complete Advanced Example
 

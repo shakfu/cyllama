@@ -23,15 +23,15 @@ The whisper module provides Python bindings to whisper.cpp, enabling:
 ### Basic Transcription
 
 ```python
-from cyllama.whisper import WhisperContext, WhisperFullParams
-import numpy as np
+from cyllama.whisper import WhisperContext, WhisperFullParams, load_wav_file, resample_audio
 
 # Load model
 ctx = WhisperContext("models/ggml-base.en.bin")
 
-# Load audio as float32 samples at 16kHz
-# (Use your preferred audio library: scipy, soundfile, librosa, etc.)
-samples = load_audio_as_float32("audio.wav")  # Shape: (n_samples,)
+# Load audio as mono float32 at 16 kHz (see Audio Preparation for other formats)
+samples, rate = load_wav_file("audio.wav")
+if rate != 16000:
+    samples = resample_audio(samples, rate)
 
 # Transcribe
 params = WhisperFullParams()
@@ -111,6 +111,8 @@ ctx = WhisperContext("models/ggml-base.bin", params)
 | Method | Description |
 |--------|-------------|
 | `full(samples, params)` | Run full transcription pipeline |
+| `full_parallel(samples, params, n_processors)` | Split the audio into `n_processors` chunks and decode them concurrently; less accurate at chunk boundaries |
+| `cancel()` | Abort a running `full()`; it raises `InterruptedError` |
 | `full_n_segments()` | Get number of transcribed segments |
 | `full_get_segment_text(i)` | Get text of segment i |
 | `full_get_segment_t0(i)` | Get start time of segment i (centiseconds) |
@@ -136,8 +138,10 @@ ctx = WhisperContext("models/ggml-base.bin", params)
 | Method | Description |
 |--------|-------------|
 | `tokenize(text)` | Convert text to token IDs |
-| `token_to_str(id)` | Convert token ID to text |
+| `token_to_str(id)` | Convert token ID to text; an unknown ID raises `IndexError` |
 | `token_count(text)` | Count tokens in text |
+
+A `WhisperContext` is not thread-safe. `full()`, `full_parallel()`, `encode()`, `pcm_to_mel()`, `lang_auto_detect()` and `close()` raise `RuntimeError` while another thread runs one of them on the same context. `WhisperVadContext` follows the same rule. Create one context per thread.
 
 ### WhisperContextParams
 
@@ -264,6 +268,20 @@ Whisper requires:
 - **Sample rate**: 16000 Hz (mono)
 
 - **Format**: Float32 normalized to [-1.0, 1.0]
+
+### Using the built-in loader
+
+`load_wav_file` reads 8/16/24/32-bit PCM WAV and averages channels to mono. `resample_audio` is miniaudio's linear resampler with a low-pass filter, as whisper-cli uses. Neither needs an extra package:
+
+```python
+from cyllama.whisper import load_wav_file, resample_audio
+
+samples, rate = load_wav_file("audio.wav")
+if rate != 16000:
+    samples = resample_audio(samples, rate)
+```
+
+Both return an `array('f')`. `resample_audio` also accepts a numpy array. `cyllama transcribe` uses both.
 
 ### Using scipy
 

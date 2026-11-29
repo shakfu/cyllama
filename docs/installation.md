@@ -6,7 +6,7 @@ This guide covers installing cyllama on different platforms.
 
 - Python 3.12 or later
 
-  From v0.3.0, cyllama ships only abi3 (CPython stable ABI) wheels, which require Python 3.12+. For Python 3.10 / 3.11, install an older release (`pip install "cyllama<0.3.0"`) or build from source.
+  Wheels use the CPython stable ABI (abi3), so one wheel per platform covers 3.12 and later. On Python 3.10 or 3.11, install `cyllama<0.3.0`, the last release with per-version wheels.
 
 - C++ compiler (clang or gcc)
 
@@ -38,7 +38,7 @@ sudo dnf install -y gcc-c++ cmake git python3-devel
 ## Install from PyPI
 
 ```bash
-pip install --pre cyllama
+pip install cyllama
 ```
 
 ### GPU-Accelerated Variants
@@ -46,10 +46,10 @@ pip install --pre cyllama
 GPU variants are available on PyPI as separate packages (dynamically linked). All four cover Linux x86_64; CUDA and Vulkan also ship Windows x86_64 wheels, and Vulkan also covers macOS Intel:
 
 ```bash
-pip install --pre cyllama-cuda12   # NVIDIA GPU (CUDA 12.4)
-pip install --pre cyllama-rocm     # AMD GPU (ROCm 6.3, requires glibc >= 2.35)
-pip install --pre cyllama-sycl     # Intel GPU (oneAPI SYCL 2025.3)
-pip install --pre cyllama-vulkan   # Cross-platform GPU (Vulkan)
+pip install cyllama-cuda12   # NVIDIA GPU (CUDA 12.4)
+pip install cyllama-rocm     # AMD GPU (ROCm 6.3, requires glibc >= 2.35)
+pip install cyllama-sycl     # Intel GPU (oneAPI SYCL 2025.3)
+pip install cyllama-vulkan   # Cross-platform GPU (Vulkan)
 ```
 
 Linux GPU wheels are tagged `manylinux_2_35` and require glibc >= 2.35.

@@ -439,7 +439,7 @@ The router function's parameter binding follows the same rules as node parameter
 
 The router's return value is treated as the target node name directly (equivalent to `edge_map=None`). To use an explicit edge map, drop to Layer B and call `add_conditional_edge` directly.
 
-A routed target must not take the routed-from node as a Layer-C parameter. That parameter adds a static edge, and section 5.3 forbids mixing static and conditional edges. Register such a target as a Layer-B node that reads `state["search"]` (see section 15.3).
+A routed target must not take the routed-from node as a Layer-C parameter. That parameter adds a static edge, and section 5.3 forbids mixing static and conditional edges. Register such a target as a Layer-B node that reads `state["search"]` (see section 12.3).
 
 ### 6.5 `flow.add_node(fn, name=None)` (non-decorator form)
 
@@ -548,6 +548,8 @@ while active:
 ```
 
 In practice the implementation is more careful about fan-in synchronization (a node with multiple predecessors waits for all of them), but the shape above captures it.
+
+A router that routes back to an earlier node re-runs that node and every node downstream of it, static successors included.
 
 ### 7.3 Node execution
 
@@ -718,7 +720,7 @@ Complete list of names exported from `cyllama.agents.workflow`. They are not re-
 | `WorkflowResult[StateT]` | Result of `compiled.run()`. Has `state`, `events`, `success`, `error`, `metrics`. |
 | `WorkflowExecutionState` | State view passed to invariants and routers (when they declare it). |
 | `WorkflowInvariant` | Same shape as iteration invariants in ContractAgent. |
-| `DryRunPlan` | Result of `Workflow.dry_run()`. Shows execution order without running. |
+| `DryRunPlan` | Result of `Workflow.dry_run()`. Shows execution order without running. `conditional_nodes` lists nodes reached only through a router; for a router without `edge_map`, these are the non-entry nodes with no static predecessor. |
 
 ### Exceptions
 
@@ -739,125 +741,13 @@ Complete list of names exported from `cyllama.agents.workflow`. They are not re-
 
 | Name | Purpose |
 |---|---|
-| `agent_node(agent, name, task_param="task", *, forward_events=True)` | Build a Layer-B node from an `AgentProtocol`. With `forward_events=True` (default), inner agent events are buffered and interleaved into the outer workflow event stream with `source` + `parent_event_id` set. |
+| `agent_node(agent, name, task_param="task", *, forward_events=True)` | Build a Layer-B node from an `AgentProtocol`. With `forward_events=True` (default), inner agent events stream live into the outer workflow event stream with `source` + `parent_event_id` set. A failed agent run (`success=False`, or a final `ERROR` event) raises `WorkflowExecutionError`. |
 | `tool_node(tool, name)` | Build a Layer-B node from a `Tool`. |
 | `workflow_node(compiled, name, *, task_param="task", project_state=False)` | Wrap a `CompiledWorkflow` (or `Workflow`, auto-compiled) as a node inside another workflow. Inner events forwarded with source/parent rewriting; inner failures re-raise as `WorkflowExecutionError`. |
 
-## 12. File layout (as landed)
+### Not supported
 
-```text
-src/cyllama/agents/
-  workflow.py            # main module (all five phases)
-                         # includes the `reducer` namespace inline
-                         # rather than a separate workflow_reducers.py
-
-tests/
-  test_agents_workflow.py  # all workflow tests in a single file,
-                           # organized by phase + feature (TestReducers,
-                           # TestWorkflowInvariants, TestAgentProtocolCompliance,
-                           # TestAgentNodeStreaming, TestWorkflowNode,
-                           # TestAgentAsToolIntegration,
-                           # TestReflectionLoopIntegration)
-
-docs/
-  agents/workflow.md     # this design doc, kept as the implementation reference
-```
-
-The originally-planned `workflow-user.md` and the planned three-file test split did not ship; the single test file stays navigable, and the patterns doc (`docs/agents/patterns.md`) covers the user-tutorial role.
-
-## 13. Implementation phases
-
-**All five phases have landed.** Each phase shipped as a self-contained landing with its own tests, CHANGELOG entry, and validation pass.
-
-### Phase 1 — Layer B core (Workflow + compile + run) — **landed**
-
-- `Workflow.__init__` with optional state schema.
-
-- `add_node`, `add_edge`, `add_conditional_edge`, `set_entry`, `set_exit`.
-
-- `compile()` — validation + topological levels.
-
-- `CompiledWorkflow.run()` / `arun()` — sequential + level-parallel execution with conditional routing.
-
-- `WorkflowResult` dataclass.
-
-- `WorkflowDefinitionError`, `WorkflowExecutionError`, `WorkflowRoutingError`.
-
-- `END` sentinel.
-
-- Sync nodes (via `asyncio.to_thread`), async nodes (awaited directly).
-
-- ~400 LoC + 25 tests.
-
-### Phase 2 — Layer C sugar (decorators + inference) — **landed**
-
-- `@flow.node` and `@flow.node(name=..., timeout=...)`.
-
-- `@flow.route(after=...)`.
-
-- `flow.add_node(fn)` non-decorator form.
-
-- Dependency inference from parameter names.
-
-- Derived state schema (`flow.derived_state_schema`).
-
-- ~150 LoC + 20 tests.
-
-### Phase 3 — Helpers, streaming, visualization — **landed**
-
-- `agent_node()` and `tool_node()` adapters.
-
-- `stream()` method on `Workflow` / `CompiledWorkflow`.
-
-- New `EventType` variants (`NODE_START`, `NODE_END`, `WORKFLOW_START`, `WORKFLOW_END`).
-
-- `to_mermaid()`, `to_dot()`, `dry_run()`.
-
-- ~150 LoC + 15 tests.
-
-### Phase 4 — Contracts, reducers, typed state — **landed**
-
-- `WorkflowInvariant` + `WorkflowExecutionState`.
-
-- `ContractPolicy` integration; `CONTRACT_VIOLATION` events emitted during workflow runs.
-
-- Per-node `timeout=`.
-
-- Built-in reducers (`append`, `extend`, `merge_dict`, `add`, `last`).
-
-- Custom reducer registration.
-
-- Generic `Workflow[StateT]` typing (PEP 484 compatible).
-
-- ~250 LoC + 25 tests.
-
-### Phase 5 — `AgentProtocol` compliance via `as_agent()`, sub-workflow composition — **landed**
-
-- `Workflow.as_agent()` and `CompiledWorkflow.as_agent()` return a `_WorkflowAgentAdapter` that satisfies `AgentProtocol` (`run(task: str) -> AgentResult`, `arun(task)`, `stream(task)`, `astream(task)`, `metrics` property). Callers opt in at the protocol boundary: `agent_as_tool(flow.as_agent(), ...)`, `ReflectionLoop(worker.as_agent(), critic, ...)`, `TieredAgentTeam(workers=[AgentRole("name", flow.as_agent(), ...)])`.
-
-- The workflow's native API stays **kwargs-only**: `flow.run(**kwargs)` returns `WorkflowResult`. No polymorphic positional overloading. This trades one extra method call at protocol boundaries for an unambiguous native API — `flow.run` always means "kwargs in, WorkflowResult out".
-
-- `_WorkflowAgentAdapter.run(task)` projects the final workflow state to an `AgentResult` by reading `state[answer_key]` (set via `Workflow(answer_key=...)`, or implicitly to the sole exit when one is registered). The adapter accepts a per-call override: `flow.as_agent(task_param="query", answer_key="response")`.
-
-- `WorkflowResult` exposes convenience properties (`answer` / `steps` / `iterations`) so direct callers can read the projected output without going through the adapter; same projection rules.
-
-- Final `EventType.ANSWER` event emitted just before `WORKFLOW_END`, carrying the resolved answer string — so consumers that only watch for `ANSWER` (e.g. `ReflectionLoop.stream`) see the canonical "I'm done" event without walking metadata.
-
-- `metrics` property on `Workflow` delegates to the cached `CompiledWorkflow`, which stores the most-recent run's `AgentMetrics` via `object.__setattr__` on the frozen dataclass. Both run paths (`Workflow.run` → `CompiledWorkflow.arun`, and direct `CompiledWorkflow.run`) update the same cache; sync `stream()` records metrics on `WORKFLOW_END`. The adapter delegates to this property.
-
-- `NODE_START` and `NODE_END` events carry a stable `metadata["event_id"]` (uuid4) so consumers can reconstruct the nesting tree.
-
-- `agent_node(agent, name, task_param="task", *, forward_events=True)` default flipped to stream-based dispatch: events from the inner agent stream live (not batched) into the outer event stream between `NODE_START` and `NODE_END` with `source=name` and `parent_event_id=<NODE_START event_id>`. The runtime sets a per-call `_event_sink` attribute on streaming node bodies, then drains a shared `asyncio.Queue` concurrently with the node tasks (one DONE sentinel per node) so each event yields the instant it lands. Sync bodies hand events across thread boundaries via `loop.call_soon_threadsafe`; async bodies use plain `await queue.put`. Pass `forward_events=False` for the original fast (run-based) path.
-
-- New `workflow_node(compiled, name, *, task_param="task", project_state=False)` free function wraps another `CompiledWorkflow` (or `Workflow`, auto-compiled) as a node in an outer workflow. Inner events forwarded with `source` / `parent_event_id` rewriting (preserving any deeper nesting set by the inner workflow). Inner failures re-raise as `WorkflowExecutionError` on the outer (captured into `WorkflowResult.error`). `project_state=True` exposes the entire final sub-state under `state[name]`; default surfaces only the inner `answer_key` value (AgentResult-shape).
-
-- Internal `_run_one` dispatch extended to detect async-`__call__` callable instances (`asyncio.iscoroutinefunction(node.fn.__call__)`) so `_SubWorkflowNodeBody` and similar stateful node bodies dispatch via the async path instead of being incorrectly run on `asyncio.to_thread`.
-
-- ~250 LoC + 21 tests (across `TestAgentProtocolCompliance`, `TestAgentNodeStreaming`, `TestWorkflowNode`, `TestAgentAsToolIntegration`, `TestReflectionLoopIntegration`).
-
-### Out-of-scope (not in this implementation)
-
-The following are explicitly **out of scope** for the initial implementation. They land as separate proposals when forced by use cases:
+The following are not supported. They land as separate proposals when forced by use cases:
 
 - Durable execution across process restarts (would need deterministic re-execution semantics).
 
@@ -871,25 +761,11 @@ The following are explicitly **out of scope** for the initial implementation. Th
 
 - Dynamic graph extension at runtime (a node deciding to add a new node based on its output).
 
-## 14. Documentation updates
-
-As landed:
-
-- `docs/agents/workflow.md` (this doc) stays as the maintainer reference.
-
-- `docs/agents/patterns.md` §9 flipped from "not supported" to "first-class"; recipe shows a Layer-C workflow that branches on data. It also covers the user-tutorial role; `workflow-user.md` did not ship (section 12).
-
-- `docs/agents_overview.md` gains a "Workflows" section that references the user tutorial and lists the Phase 1-5 capability matrix.
-
-- `CHANGELOG.md` `[Unreleased]` section in both repos: one entry per phase landing (5 entries total), each in the existing prose style.
-
-- `TODO.md` pattern-gaps "not on the roadmap" entry for Workflow/State-Machine is removed.
-
-## 15. Worked examples
+## 12. Worked examples
 
 Five end-to-end examples that drive the design.
 
-### 15.1 Linear pipeline (Layer C)
+### 12.1 Linear pipeline (Layer C)
 
 ```python
 from cyllama.agents.workflow import Workflow
@@ -916,7 +792,7 @@ assert result.success
 print(result.state["summarize"])
 ```
 
-### 15.2 Parallel fan-out + join (Layer C)
+### 12.2 Parallel fan-out + join (Layer C)
 
 ```python
 flow = Workflow()
@@ -950,7 +826,7 @@ result = flow.run(query="...")
 
 (A workflow has one entry node, so `plan` precedes the fan-out. The three searches depend only on `plan` and run concurrently; `synthesize` waits for all three.)
 
-### 15.3 Conditional branching (Layer C)
+### 12.3 Conditional branching (Layer C)
 
 ```python
 flow = Workflow()
@@ -981,7 +857,7 @@ flow.set_exit("fallback")
 result = flow.run(query="...")
 ```
 
-### 15.4 Explicit StateGraph with reducer (Layer B)
+### 12.4 Explicit StateGraph with reducer (Layer B)
 
 ```python
 from typing import TypedDict
@@ -1023,7 +899,7 @@ flow.set_exit("finalize")
 result = flow.compile().run({"task": "..."})
 ```
 
-### 15.5 Workflow as a sub-agent
+### 12.5 Workflow as a sub-agent
 
 ```python
 inner_flow = Workflow()
@@ -1050,34 +926,9 @@ result = team.run("Compare X and Y in technical depth.")
 
 For nesting one workflow inside another with full event forwarding, prefer `workflow_node(inner, name="research")` over the `.as_agent()` adapter — it preserves the inner workflow's structured state surface and forwards the inner event stream into the outer workflow's events with `source` / `parent_event_id` set.
 
-## 16. Validation
+## 13. Further reading
 
-Each phase's landing must pass:
-
-1. `make test` (all existing + new tests).
-
-2. `make qa` (lint + typecheck strict).
-
-3. Cross-cutting integration: at least one Phase-5 test exercises a workflow that contains a `ReActAgent`, hits a `ToolTimeoutError` path, and trips a `WorkflowInvariant` — verifying that all three subsystems compose correctly.
-
-4. Documentation updates land in the same PR as the code.
-
-5. CHANGELOG entry written in the existing dense prose style.
-
-## 17. Cost summary (estimated vs. actual)
-
-| Phase | Estimated LoC | Estimated Tests | Actual Tests |
-|---|---|---|---|
-| 1. Layer B core | 400 | 25 | 35 |
-| 2. Layer C sugar | 150 | 20 | 24 |
-| 3. Helpers + streaming + viz | 150 | 15 | 19 |
-| 4. Contracts + reducers + typed state | 250 | 25 | 19 |
-| 5. AgentProtocol + sub-workflows | 100 | 15 | 21 |
-| **Total** | **~1050** | **~100** | **118** |
-
-Final implementation: a single `workflow.py` (including the inline `reducer` namespace) and a single test file `test_agents_workflow.py`. The landed code reuses `ContractPolicy` / `ContractViolation` from `contract.py`, `AgentEvent.source` / `parent_event_id` from `types.py`, and the `AgentProtocol` structural contract — no parallel reimplementations.
-
-## 18. Further reading
+- [`../dev/workflow-implementation.md`](../dev/workflow-implementation.md) -- file layout, build phases, validation and cost record.
 
 - [`patterns.md`](patterns.md) §9 — user-facing workflow recipes.
 

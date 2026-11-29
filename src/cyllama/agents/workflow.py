@@ -2381,11 +2381,15 @@ class _StreamingAgentNodeBody:
         # soon as it's produced.
         answer = ""
         acted = False
+        # Last ANSWER or ERROR event: run() reads success/error the same way.
+        final: Optional[AgentEvent] = None
         try:
             for ev in self._agent.stream(task):
                 self._publish(ev)
                 if ev.type == EventType.ACTION:
                     acted = True
+                if ev.type in (EventType.ANSWER, EventType.ERROR):
+                    final = ev
                 if ev.type == EventType.ANSWER:
                     answer = ev.content
         except Exception:
@@ -2397,10 +2401,22 @@ class _StreamingAgentNodeBody:
             # don't break the workflow). We surface the synchronous
             # ``run`` result as a single ANSWER event to the consumer.
             result = self._agent.run(task)
+            _raise_if_failed(self._name, result)
             answer = getattr(result, "answer", "") or ""
             self._publish(AgentEvent(type=EventType.ANSWER, content=answer))
+        else:
+            if final is None or final.type == EventType.ERROR:
+                error = final.content if final is not None else "agent produced no answer"
+                raise WorkflowExecutionError(f"agent_node({self._name!r}) failed: {error}")
 
         return {self._name: answer}
+
+
+def _raise_if_failed(name: str, result: Any) -> None:
+    """Raise WorkflowExecutionError when an AgentResult reports failure."""
+    if getattr(result, "success", True) is False:
+        error = getattr(result, "error", None) or "agent produced no answer"
+        raise WorkflowExecutionError(f"agent_node({name!r}) failed: {error}")
 
 
 def agent_node(
@@ -2416,7 +2432,8 @@ def agent_node(
     task string from ``state[task_param]``, runs the wrapped agent, and
     stores the answer under ``state[name]``. Errors from the agent
     propagate (the workflow's outer try/except captures them into
-    :class:`WorkflowResult`).
+    :class:`WorkflowResult`). A failed run (``success=False``, or a final
+    ERROR event when streaming) raises :class:`WorkflowExecutionError`.
 
     Args:
         agent: Any object satisfying :class:`AgentProtocol`
@@ -2467,6 +2484,7 @@ def agent_node(
                 f"agent_node({name!r}): state[{task_param!r}] must be a str, got {type(task).__name__}"
             )
         result = agent.run(task)
+        _raise_if_failed(name, result)
         # AgentResult has .answer; fall back to str(result) defensively.
         answer = getattr(result, "answer", None)
         if answer is None:

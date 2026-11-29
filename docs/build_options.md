@@ -53,6 +53,7 @@ These downloads apply only with `SD_USE_VENDORED_GGML=1` (see above).
 | Linux x86_64 | HIP/ROCm | No (builds from source) |
 | Windows x64 | CPU | Yes |
 | Windows x64 | CUDA | Yes (CUDA 12.4 by default) |
+| Windows x64 | Vulkan | Yes |
 
 For Windows CUDA, the downloaded asset defaults to CUDA 12.4. To target a different version (if llama.cpp publishes a matching release):
 
@@ -77,6 +78,8 @@ CMAKE_CUDA_ARCHITECTURES="75" GGML_CUDA=1 make build
 # Let llama.cpp auto-detect your GPU (default when GGML_NATIVE is ON)
 GGML_CUDA=1 make build
 ```
+
+Auto-detection (`native`) needs CUDA 11.6+ and CMake 3.24+. Otherwise, or with `GGML_NATIVE=0`, llama.cpp compiles a fixed list of architectures. The `build-cuda-dynamic` and `wheel-cuda-dynamic` targets pass `CMAKE_CUDA_ARCHITECTURES=native` unless you set it.
 
 The `-real` suffix produces SASS (native GPU code) for that architecture only. Without `-real`, PTX (portable intermediate code) is generated, which the CUDA driver JIT-compiles to your GPU on first use.
 
@@ -222,7 +225,7 @@ This is a no-op on non-Windows platforms or non-CUDA builds. It lives in `cyllam
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `GGML_METAL` | `1` on macOS, `0` otherwise | Apple Metal backend |
+| `GGML_METAL` | `1` on macOS, `0` otherwise | Apple Metal backend. Backend flags take `1`/`0` or `ON`/`OFF` |
 | `GGML_CUDA` | `0` | NVIDIA CUDA backend |
 | `GGML_VULKAN` | `0` | Vulkan backend |
 | `GGML_SYCL` | `0` | Intel SYCL backend |
@@ -234,8 +237,10 @@ This is a no-op on non-Windows platforms or non-CUDA builds. It lives in `cyllam
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `GGML_NATIVE` | (upstream: on) | Optimize for build machine CPU. `1` or `0`; other values warn and mean off |
-| `GGML_OPENMP` | (upstream: on) | Enable OpenMP parallelism. `1` or `0`; other values warn and mean off |
+| `GGML_NATIVE` | (upstream: on) | Optimize for build machine CPU. `1`/`0` or `ON`/`OFF`; other values warn and mean off |
+| `GGML_OPENMP` | (upstream: on) | Enable OpenMP parallelism. `1`/`0` or `ON`/`OFF`; other values warn and mean off |
+| `GGML_CPU_ALL_VARIANTS` | `0` | Build ggml-cpu for every x86 ISA and pick one at load time; forces `GGML_NATIVE` off. Requires `--dynamic` (`manage.py build --cpu-all-variants`) |
+| `SD_USE_VENDORED_GGML` | `0` | Link stable-diffusion.cpp against its own ggml fork; see [Stable Diffusion ggml selection](build_backends.md#stable-diffusion-ggml-selection) |
 | `GGML_BLAS_VENDOR` | (auto) | BLAS vendor: `OpenBLAS`, `Intel10_64lp`, `Generic`, etc. |
 | `CMAKE_CUDA_ARCHITECTURES` | (auto) | CUDA compute capabilities, e.g. `"75;86"` |
 | `CMAKE_CUDA_COMPILER` | (auto) | Path to `nvcc` |

@@ -451,6 +451,9 @@ def parse_chat_request(data: Any, config: ServerConfig) -> "ChatRequest":
     seed = data.get("seed")
     if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**32 - 1):
         raise RequestError("seed must be an integer in [0, 2**32 - 1)")
+    top_k = 40 if data.get("top_k") is None else data["top_k"]
+    if isinstance(top_k, bool) or not isinstance(top_k, int) or top_k < 0:
+        raise RequestError("top_k must be a non-negative integer (0 disables it)")
     model = data.get("model", config.model_alias)
     if not isinstance(model, str):
         raise RequestError("model must be a string")
@@ -460,7 +463,8 @@ def parse_chat_request(data: Any, config: ServerConfig) -> "ChatRequest":
         model=model,
         max_tokens=max_tokens,
         temperature=_number(data, "temperature", 0.8, 0.0, 2.0),
-        top_p=_number(data, "top_p", 1.0, 0.0, 1.0),
+        top_k=top_k,
+        top_p=_number(data, "top_p", 0.95, 0.0, 1.0),
         min_p=_number(data, "min_p", 0.05, 0.0, 1.0),
         stream=stream,
         stop=stop,
@@ -485,7 +489,8 @@ class ChatRequest:
     model: str = "gpt-3.5-turbo"
     max_tokens: Optional[int] = None
     temperature: float = 0.8
-    top_p: float = 1.0
+    top_k: int = 40
+    top_p: float = 0.95
     min_p: float = 0.05
     stream: bool = False
     stop: Optional[List[str]] = None
@@ -556,16 +561,14 @@ class ServerSlot:
         temperature: float = 0.8,
         min_p: float = 0.05,
         seed: Optional[int] = None,
-        top_p: float = 1.0,
+        top_p: float = 0.95,
+        top_k: int = 40,
     ) -> None:
-        """Build (or rebuild) the sampler chain with the given parameters.
-
-        top_k=0 disables that link; the OpenAI API has no top_k.
-        """
+        """Build (or rebuild) the sampler chain; the defaults are llama-server's."""
         from ...api import GenerationConfig
 
         # No seed: GenerationConfig's LLAMA_DEFAULT_SEED, a random seed per request, as llama-server.
-        config = GenerationConfig(temperature=temperature, min_p=min_p, top_k=0, top_p=top_p)
+        config = GenerationConfig(temperature=temperature, min_p=min_p, top_k=top_k, top_p=top_p)
         if seed is not None:
             config.seed = seed
         self.sampler = build_sampler(self.model.get_vocab(), config, self.config.n_ctx)
@@ -609,6 +612,7 @@ class ServerSlot:
                 min_p=request.min_p,
                 seed=request.seed,
                 top_p=request.top_p,
+                top_k=request.top_k,
             )
 
         context = self.context

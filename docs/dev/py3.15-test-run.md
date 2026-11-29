@@ -79,6 +79,7 @@ Run on the M5 Pro (or any non-M1 machine with more RAM) and record results here:
 1. `uv run pytest tests/test_decision.py -m slow` with `lev` and `kev` present. Do they pass, and is GPU memory sufficient?
 
 2. Laya CPU check: `DecisionModel('models/Laya-Q8_0.gguf', n_gpu_layers=0).answer(README_REQUEST)["answers"]["angry"]`.
+
    - Compare with the b11960 M1 CPU value, 0.783158. A difference beyond float rounding means the CPU reference depends on the hardware. Decide: per-machine reference, or a CPU tolerance.
 
 3. Same check with `n_gpu_layers=-1` (Metal).

@@ -23,7 +23,7 @@ def _names(sampler):
 
 def test_default_chain(vocab):
     names = _names(build_sampler(vocab, GenerationConfig(), 512))
-    assert names[-5:] == ["min-p", "top-k", "top-p", "temp", "dist"]
+    assert names[-5:] == ["top-k", "top-p", "min-p", "temp", "dist"]  # common.h order
 
 
 def test_greedy(vocab):
@@ -33,7 +33,7 @@ def test_greedy(vocab):
 def test_penalties_and_dry_come_first(vocab):
     config = GenerationConfig(repeat_penalty=1.1, dry_multiplier=0.8)
     names = _names(build_sampler(vocab, config, 512))
-    assert names.index("penalties") < names.index("dry") < names.index("min-p")
+    assert names.index("penalties") < names.index("dry") < names.index("top-k")
 
 
 def test_grammar_link_first(vocab):
@@ -56,3 +56,22 @@ def test_batch_generator_honours_penalties(model_path, monkeypatch):
         gen.generate_batch(["Hi"], GenerationConfig(max_tokens=2, repeat_penalty=1.2))
     assert "penalties" in seen[0]
     gc.collect()
+
+
+def test_top_n_sigma_runs_before_truncation(vocab):
+    # upstream keeps top-k/top-p/min-p after top-n-sigma; the chain used to drop them
+    names = _names(build_sampler(vocab, GenerationConfig(top_n_sigma=1.5), 512))
+    assert names[-6:] == ["top-n-sigma", "top-k", "top-p", "min-p", "temp", "dist"]
+
+
+def test_mirostat_skips_penalties(vocab):
+    # upstream's mirostat branch adds only temp and mirostat after the logit-bias links
+    config = GenerationConfig(mirostat=1, repeat_penalty=1.1, dry_multiplier=0.8)
+    names = _names(build_sampler(vocab, config, 512))
+    assert "penalties" not in names and "dry" not in names
+    assert names[-2:] == ["temp", "mirostat"]
+
+
+def test_greedy_keeps_penalties(vocab):
+    names = _names(build_sampler(vocab, GenerationConfig(temperature=0.0, repeat_penalty=1.1), 512))
+    assert names[-2:] == ["penalties", "greedy"]

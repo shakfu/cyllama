@@ -254,13 +254,13 @@ class Response:
 
 - `stats` (GenerationStats, optional): Statistics including timing and token counts
 
-- `finish_reason` (str): Reason for completion: `"stop"`, or `"length"` when `max_tokens` is reached
+- `finish_reason` (str): Reason for completion: `"stop"`; `"length"` when `max_tokens` or the context runs out; `"cancelled"` after `cancel()`
 
 - `model` (str): Path to the model used
 
 **String Compatibility:**
 
-`Response` implements the string protocol for backward compatibility:
+`Response` implements the string protocol:
 
 - `str(response)` returns `response.text`
 
@@ -299,7 +299,7 @@ from cyllama import complete
 
 response = complete("What is Python?", model_path="model.gguf")
 
-# Use as string (backward compatible)
+# Use as string
 print(response)  # Prints text
 if "programming" in response:
     print("Mentioned programming!")
@@ -331,7 +331,7 @@ class GenerationStats:
     generation_time: float = 0.0   # Time for token generation
 ```
 
-`LLM` does not populate `prompt_time` or `generation_time`; both stay `0.0`.
+`LLM` sets `prompt_time` to tokenization plus prefill, and `generation_time` to the sampling loop.
 
 ---
 
@@ -463,7 +463,7 @@ template = gen.get_chat_template()
 
 #### MCP client methods
 
-Since 0.2.11 `LLM` can attach to Model Context Protocol servers and drive a tool-calling loop against their tools:
+`LLM` can attach to Model Context Protocol servers and drive a tool-calling loop against their tools:
 
 ```python
 def add_mcp_server(
@@ -543,6 +543,8 @@ class GenerationConfig:
 
 Defaults live in `cyllama/defaults.py`.
 
+`LLM`, `Chat`, `BatchGenerator` and both servers build the same sampler chain, in the order of llama.cpp's `common_sampler_init`: grammar, penalties, DRY, top-n-sigma, top-k, top-p, min-p, temp, dist. With `temperature=0.0`, greedy replaces the links after DRY. With `mirostat`, the chain is temp then mirostat.
+
 **Attributes:**
 
 - `max_tokens`: Maximum tokens to generate (default: 512)
@@ -573,9 +575,9 @@ Defaults live in `cyllama/defaults.py`.
 
 - `dry_sequence_breakers`: Strings that reset DRY's repetition tracking (default: `["\n", ":", '"', "*"]`)
 
-- `top_n_sigma`: Keep tokens within n standard deviations of the top logit; -1.0 = disabled (default: -1.0). When enabled it replaces top_k / top_p / min_p.
+- `top_n_sigma`: Keep tokens within n standard deviations of the top logit; -1.0 = disabled (default: -1.0). Runs before top_k, as in llama.cpp.
 
-- `mirostat`: Mirostat sampling mode -- 0 = off, 1 = v1, 2 = v2. When enabled, replaces top_k / top_p / min_p / temperature with the mirostat sampler (default: 0)
+- `mirostat`: Mirostat sampling mode -- 0 = off, 1 = v1, 2 = v2. When enabled, a temperature link and the mirostat sampler replace the penalty, DRY and truncation links, as in llama.cpp (default: 0)
 
 - `mirostat_tau`: Mirostat target entropy (default: 5.0)
 
@@ -891,18 +893,20 @@ Tools for estimating and optimizing GPU memory usage.
 
 ### `estimate_gpu_layers()`
 
-Estimate how many layers fit in the given GPU memory.
+Estimate the `n_gpu_layers` value that fits the given GPU memory.
 
 ```python
 def estimate_gpu_layers(
     model_path: Union[str, Path],
     gpu_memory_mb: Union[int, List[int]],
     ctx_size: int = 2048,
-    batch_size: int = 1,
+    batch_size: int = 2048,
     n_parallel: int = 1,
     kv_cache_type: str = "f16",
     use_mmap: bool = True,
     verbose: bool = False,
+    n_ubatch: int = 512,
+    flash_attn: Optional[bool] = None,
 ) -> MemoryEstimate
 ```
 
@@ -914,11 +918,15 @@ def estimate_gpu_layers(
 
 - `ctx_size`: Context size
 
-- `batch_size`: Batch size
+- `batch_size`, `n_ubatch`: llama.cpp `n_batch` and `n_ubatch`; they size the compute graph, not the KV cache
 
-- `n_parallel`: Number of parallel sequences
+- `n_parallel`: Number of parallel sequences; they share `ctx_size`, as in llama.cpp
 
 - `kv_cache_type`: KV cache precision, `"f16"` or `"f32"`
+
+- `flash_attn`: size the graph for flash attention. `None` (auto) assumes it is on, as llama.cpp's auto enables it when the backend supports it. `False` gives the larger estimate
+
+Weights come from the GGUF tensor table. As in llama.cpp, `layers` counts the output layer, which is offloaded first, so full offload is `n_layer + 1`.
 
 **Returns:**
 
@@ -945,21 +953,25 @@ Estimate memory needs without a GPU budget.
 def estimate_memory_usage(
     model_path: Union[str, Path],
     ctx_size: int = 2048,
-    batch_size: int = 1,
+    batch_size: int = 2048,
     verbose: bool = False,
+    n_ubatch: int = 512,
+    flash_attn: Optional[bool] = None,
 ) -> Dict[str, Any]
 ```
 
-**Returns:** a dict. Invalid input returns `{"error": "..."}`.
+**Returns:** a dict. Invalid input returns `{"error": "..."}`. For Llama-3.2-1B-Instruct-Q8_0 at `ctx_size=2048`:
 
 ```python
 {
-    "model_size_mb": {"f32": 4074, "f16": 2037, "q4_0": 509, "q8_0": 1018},
-    "kv_cache_mb": {"f16": 256, "f32": 512},
-    "graph_mb": 1471,
-    "parameters": {"n_embd": 2048, "n_layer": 16, "n_ff": 8192, "n_vocab": 128256, "total_params": 1067974656},
+    "model_size_mb": {"f32": 4714, "f16": 2357, "q4_0": 662, "q8_0": 1252, "file": 1252},
+    "kv_cache_mb": {"f16": 64, "f32": 128},
+    "graph_mb": 278,
+    "parameters": {"n_embd": 2048, "n_layer": 16, "n_ff": 8192, "n_vocab": 128256, "total_params": 1235814432},
 }
 ```
+
+`model_size_mb["file"]` is the weight size in this GGUF; the other keys scale the parameter count to each precision.
 
 ---
 
@@ -970,11 +982,11 @@ Result of `estimate_gpu_layers()`.
 ```python
 @dataclass
 class MemoryEstimate:
-    layers: int                                 # layers to offload to GPU
-    graph_size: int                             # computation graph (bytes)
-    vram: int                                   # GPU memory budget used (bytes)
+    layers: int                                 # n_gpu_layers value, output layer included
+    graph_size: int                             # compute buffer per GPU (bytes)
+    vram: int                                   # estimated GPU memory in use (bytes)
     vram_kv: int                                # KV cache for the offloaded layers (bytes)
-    total_size: int                             # weights of all layers (bytes)
+    total_size: int                             # all model weights (bytes)
     tensor_split: Optional[List[int]] = None    # layers per GPU, multi-GPU only
 ```
 
@@ -1060,6 +1072,8 @@ print(ctx.memory_seq_pos_min(seq_id), ctx.memory_seq_pos_max(seq_id))
 # Performance
 ctx.print_perf_data()
 ```
+
+A context is not thread-safe. `decode`, `encode`, `process` and `LlamaSampler.sample` take a non-blocking guard. While one runs, a second call, `close()`, and the KV-cache, logits, state and setter methods raise `RuntimeError`. See [Threading](threading.md#low-level-objects).
 
 ---
 
@@ -1403,14 +1417,14 @@ From the CLI, `--lora` and `--lora-scaled` do the same thing and are repeatable:
 python -m cyllama.llama.cli -m models/llama.gguf \
     --lora models/adapter.gguf \
     --lora-scaled models/other.gguf 0.5 \
-    -p "Hello"
+    -no-cnv -p "Hello"
 ```
 
 ---
 
 ### Speculative Decoding
 
-> **Deprecated.** `Speculative` and `SpeculativeParams` will be removed in the next release. `tests/examples/speculative_example.py` implements the draft/verify loop on the public API.
+> **Deprecated.** `Speculative` and `SpeculativeParams` will be removed in a future release. `tests/examples/speculative_example.py` implements the draft/verify loop on the public API.
 
 A draft model proposes tokens; the target model verifies them.
 
@@ -1526,6 +1540,8 @@ result["answers"]["angry"]["noul"]     # 0.79
 ## Server Implementations
 
 Three OpenAI-compatible server implementations, all exported from `cyllama.llama.server`. Note that the package-level `ServerConfig` is an alias for `PythonServerConfig` (the dataclass in `.python`), which the embedded server also takes; the subprocess launcher has its own `LauncherServerConfig`.
+
+`PythonServer` and `EmbeddedServer` use llama-server's request defaults (top_k 40, top_p 0.95, random seed, `max_tokens` up to `n_ctx`). [Server Usage](server_usage_examples.md#scope) lists the supported request fields.
 
 ### PythonServer
 
@@ -1896,9 +1912,9 @@ params.batched_cfg = True                  # One batched forward for both CFG br
 params.conditioning_cache_size = 4         # Cached conditioning entries; 0 disables, negative raises ValueError
 ```
 
-Memory is controlled by two independent mechanisms, which together replace the removed `offload_params_to_cpu` / `keep_clip_on_cpu` / `keep_vae_on_cpu` / `keep_control_net_on_cpu` / `free_params_immediately` / `vae_decode_only` flags:
+Memory is controlled by two independent mechanisms:
 
-- **Placement** -- `backend` assigns compute per module and `params_backend` assigns where the weights live (`cpu` and `disk` are valid targets for the latter). Both take either a bare target for every module (`"cuda0"`, `"cpu"`) or comma-separated per-module assignments (`"diffusion=cuda0,te=cpu"`). Module keys: `diffusion` (aliases `model`/`unet`/`dit`), `te` (aliases `clip`/`text`/`conditioner`/`llm`/`t5`), `vae`, `clip-vision`, `control-net`, `photomaker`, `upscaler`, `detector`. `params_backend = "te=cpu"` is the direct replacement for the old `keep_clip_on_cpu`.
+- **Placement** -- `backend` assigns compute per module and `params_backend` assigns where the weights live (`cpu` and `disk` are valid targets for the latter). Both take either a bare target for every module (`"cuda0"`, `"cpu"`) or comma-separated per-module assignments (`"diffusion=cuda0,te=cpu"`). Module keys: `diffusion` (aliases `model`/`unet`/`dit`), `te` (aliases `clip`/`text`/`conditioner`/`llm`/`t5`), `vae`, `clip-vision`, `control-net`, `photomaker`, `upscaler`, `detector`. `params_backend = "te=cpu"` keeps the text encoder weights in RAM.
 
 - **Budget** -- `max_vram` is a per-device GiB budget shared by resident weights and compute buffers. `"N"` caps each device at N GiB, `"-N"` leaves N GiB free, and `"0"` or `None` uses live free VRAM. The per-device form is `"cuda0=6,vulkan0=4"`. A graph that does not fit is split into segments; `disable_segmented_compute = True` prevents that.
 
@@ -2359,9 +2375,9 @@ for chunk in complete("Write a long essay", model_path="model.gguf",
 
 ## Version Compatibility
 
-- **Python**: >=3.12 (abi3 wheels; tested on 3.13). For 3.10/3.11 use `cyllama<0.3.0` or build from source.
+- **Python**: >=3.12 (abi3 wheels; tested on 3.13). For 3.10/3.11 install `cyllama<0.3.0`.
 
-- **llama.cpp**: see `CHANGELOG.md` for the pinned revision
+- **llama.cpp, whisper.cpp, stable-diffusion.cpp**: pinned in `scripts/versions.toml`; `build_config.versions()` reports them at runtime
 
 - **Platform**: macOS, Linux, Windows
 

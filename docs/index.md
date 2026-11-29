@@ -8,7 +8,7 @@ cyllama provides high-performance Cython bindings to three C++ inference engines
 
 - **[llama.cpp](https://github.com/ggml-org/llama.cpp)** -- LLM text generation, chat, embeddings, and text-to-speech
 
-- **[whisper.cpp](https://github.com/ggerganov/whisper.cpp)** -- Automatic speech recognition and translation
+- **[whisper.cpp](https://github.com/ggml-org/whisper.cpp)** -- Automatic speech recognition and translation
 
 - **[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)** -- Image and video generation from text prompts
 
@@ -22,7 +22,7 @@ This documentation covers:
 
 - **Image generation** with stable-diffusion.cpp for text-to-image workflows
 
-- **Agent framework** for building tool-using AI agents
+- **Agent framework** for building tool-using AI agents, workflows, and MCP/ACP integrations
 
 - **RAG** for retrieval-augmented generation with local models
 

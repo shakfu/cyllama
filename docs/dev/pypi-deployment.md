@@ -24,8 +24,11 @@ Both wheel workflows have a `publish_to_pypi` job. It uploads with [trusted publ
 The job runs only when all of these hold:
 
 - the repository variable `PYPI_TRUSTED_PUBLISHING` is `true` (the off switch; unset means off);
+
 - the run is a tag build;
+
 - the `publish_to_pypi` dispatch input is ticked;
+
 - the build and smoke-test jobs passed.
 
 The GPU workflow publishes with one job per distribution (a matrix over the four names). PyPI documents the minted token as project-scoped and the publish action as one upload per job, so each job mints its own token and uploads only its own wheels. A backend that was not built in the run is skipped.

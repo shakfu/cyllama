@@ -217,7 +217,7 @@ class TestEstimateGpuLayers:
 
         assert isinstance(estimate, MemoryEstimate)
         assert estimate.layers >= 0
-        assert estimate.layers <= 32
+        assert estimate.layers <= 33  # n_layer + 1: llama.cpp counts the output layer
         assert estimate.tensor_split is None
         assert estimate.graph_size > 0
         assert estimate.total_size > 0
@@ -246,7 +246,7 @@ class TestEstimateGpuLayers:
 
         assert isinstance(estimate, MemoryEstimate)
         assert estimate.layers >= 0
-        assert estimate.layers <= 32
+        assert estimate.layers <= 33  # n_layer + 1: llama.cpp counts the output layer
         assert estimate.tensor_split is not None
         assert len(estimate.tensor_split) == 2
         assert sum(estimate.tensor_split) == estimate.layers
@@ -392,5 +392,5 @@ class TestDumpMetadataRealModel:
         head_dim = n_embd // n_head
         expected_per_layer = 4096 * 1 * 1 * (head_dim * n_head_kv) * 2 * 1 * 2
 
-        assert estimate.layers == n_layer
+        assert estimate.layers == n_layer + 1  # all blocks plus the output layer
         assert estimate.vram_kv == n_layer * expected_per_layer

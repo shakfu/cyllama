@@ -283,6 +283,6 @@ The rule of thumb: **if the rule is about one argument's type/range/shape and yo
 
 - [`docs/dev/contract-agent.md`](../dev/contract-agent.md) — design rationale, repositioning plan, success criteria
 
-- [`src/cyllama/agents/contract.py`](../../src/cyllama/agents/contract.py) — module docstring (the canonical `@pre` / `@post` reference)
+- [`src/cyllama/agents/contract.py`](https://github.com/shakfu/cyllama/blob/main/src/cyllama/agents/contract.py) — module docstring (the canonical `@pre` / `@post` reference)
 
-- [`src/cyllama/agents/tools/core.py`](../../src/cyllama/agents/tools/core.py) — `Annotated[]` constraint markers (`Ge`, `Le`, `Pattern`, ...) and `coerce_args`
+- [`src/cyllama/agents/tools/core.py`](https://github.com/shakfu/cyllama/blob/main/src/cyllama/agents/tools/core.py) — `Annotated[]` constraint markers (`Ge`, `Le`, `Pattern`, ...) and `coerce_args`

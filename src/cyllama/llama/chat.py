@@ -88,8 +88,14 @@ class Chat:
         seed: int = LLAMA_DEFAULT_SEED,
         n_threads: int = DEFAULT_N_THREADS,
         n_threads_batch: int = DEFAULT_N_THREADS_BATCH,
+        system: Optional[str] = None,
+        template: Optional[str] = None,
     ):
-        """Initialize the chat with model and parameters. Thread counts of -1 mean physical cores."""
+        """Initialize the chat with model and parameters. Thread counts of -1 mean physical cores.
+
+        ``system`` opens every conversation, including one restarted by /clear.
+        ``template`` is as ``LLM.chat``'s: a template string, a GGUF template name or a llama.cpp alias.
+        """
         # Set up error-only logging (skip for now to avoid issues)
         # set_log_callback(lambda level, text: sys.stderr.write(text) if level >= 3 else None)
 
@@ -127,7 +133,9 @@ class Chat:
         self.sampler = build_sampler(self.vocab, config, n_ctx)
 
         # Initialize chat state (simplified - use list of dicts instead of LlamaChatMessage objects)
-        self.messages: List[Dict[str, str]] = []
+        self.system = system
+        self.template = template
+        self.messages: List[Dict[str, str]] = self._initial_messages()
         self.prev_len = 0
         self.n_past = 0  # Track position in context
 
@@ -150,6 +158,9 @@ class Chat:
         # don't pay for a second model handle.
         self._agent_llm: Any = None
 
+    def _initial_messages(self) -> List[Dict[str, str]]:
+        return [{"role": "system", "content": self.system}] if self.system else []
+
     def _apply_template(
         self,
         messages: List[Any],
@@ -162,16 +173,20 @@ class Chat:
         and any template the C heuristic doesn't recognise), then fall back
         to the C ``llama_chat_apply_template`` on failure.
         """
-        # --- Tier 1: vendored jinja2 ---
-        try:
-            return self._apply_jinja_template(messages, add_assistant_msg)
-        except _JinjaTemplateError:
-            pass
-        except Exception:
-            pass
+        # --- Tier 1: vendored jinja2, for the model's own template ---
+        if not self.template:
+            try:
+                return self._apply_jinja_template(messages, add_assistant_msg)
+            except _JinjaTemplateError:
+                pass
+            except Exception:
+                pass
 
         # --- Tier 2: C API (substring heuristic) ---
-        tmpl = self.model.get_default_chat_template()
+        if self.template:
+            tmpl = self.model.get_default_chat_template_by_name(self.template) or self.template
+        else:
+            tmpl = self.model.get_default_chat_template()
         if tmpl:
             chat_msgs = []
             for msg in messages:
@@ -614,7 +629,7 @@ class Chat:
                     if cmd == "/exit":
                         break
                     if cmd == "/clear":
-                        self.messages.clear()
+                        self.messages[:] = self._initial_messages()
                         pending_context = ""
                         print("(history cleared)")
                         continue
@@ -739,7 +754,6 @@ class Chat:
 
 def main() -> None:
     """Main entry point"""
-    disable_logging()
     parser = argparse.ArgumentParser(description="Simple chat using cyllama")
     parser.add_argument("-m", "--model", required=True, help="Path to model file")
     parser.add_argument("-c", "--context", type=int, default=2048, help="Context size")
@@ -780,8 +794,13 @@ def main() -> None:
         "--no-stream", action="store_true", help="Buffer full response before printing (default: stream)"
     )
     parser.add_argument("--stats", action="store_true", help="Show session statistics on exit")
+    parser.add_argument("-s", "--system", help="System prompt")
+    parser.add_argument("--template", help="Chat template (e.g. chatml, llama3)")
+    parser.add_argument("--verbose", action="store_true", help="Enable verbose logging")
 
     args = parser.parse_args()
+    if not args.verbose:
+        disable_logging()
 
     try:
         chat = Chat(
@@ -797,6 +816,8 @@ def main() -> None:
             seed=args.seed,
             n_threads=args.threads,
             n_threads_batch=args.threads_batch,
+            system=args.system,
+            template=args.template,
         )
         chat.chat_loop(stream=not args.no_stream, stats=args.stats)
     except Exception as e:

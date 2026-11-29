@@ -2,7 +2,7 @@
 
 cyllama's `LLM` class can attach to one or more [Model Context Protocol](https://modelcontextprotocol.io) servers and use their tools and resources during a chat-driven tool loop. The integration is a thin layer over `cyllama.agents.mcp` and drives a text-based `ReActAgent`, so it works on any GGUF without requiring a model trained for OpenAI-style structured tool calls.
 
-> **Scope.** Only the *client* direction is exposed on `LLM` today — cyllama consumes external MCP servers. The *server* direction (exposing cyllama inference as MCP tools) is tracked as a design in [`docs/dev/mcp.md`](dev/mcp.md) and is not yet implemented.
+> **Scope.** Only the *client* direction is exposed on `LLM` -- cyllama consumes external MCP servers. The *server* direction (exposing cyllama inference as MCP tools) is tracked as a design in [`docs/dev/mcp.md`](dev/mcp.md) and is not yet implemented.
 
 ## Quick Start
 
@@ -44,9 +44,13 @@ Attach an MCP server and connect immediately (fail-fast on a bad config or unrea
 
 - `name` — logical name. Tools discovered on this server are exposed as `"<name>/<tool>"` to avoid collisions when multiple servers expose identically named tools.
 
-- **stdio transport**: set `command` (required), and optionally `args`, `env`, `cwd`.
+- **stdio transport**: set `command` (required), and optionally `args`, `env`, `cwd`. The server process gets `PATH`, `HOME` and a few locale and temp variables, plus `env`; the rest of `os.environ` (API keys, tokens) is withheld. `McpServerConfig(inherit_env=True)` passes the full environment; `add_mcp_server` does not expose it. Non-JSON lines on the server's stdout are logged and skipped. The client answers the server's `ping` requests. At most 64 replies are buffered; when the buffer is full the client stops reading the server's stdout until it drains.
 
 - **HTTP transport**: set `url` (required), and optionally `headers`. The client speaks [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#streamable-http): it accepts JSON or SSE replies, keeps the server's `Mcp-Session-Id`, and ends the session with `DELETE` on disconnect. When the server ends the session (HTTP 404), the client re-initializes and retries the request once. It does not open the optional GET stream or resume a broken SSE stream. Plain `http://` to a non-loopback host logs a warning.
+
+- `initialize` requests protocol version 2025-06-18 and accepts 2025-06-18, 2025-03-26 or 2024-11-05 back. Any other version fails the connection.
+
+- `tools/list` and `resources/list` follow `nextCursor` across pages.
 
 - Transport is inferred from which kwargs are present; pass `transport=McpTransportType.STDIO|HTTP` explicitly to disambiguate.
 
@@ -66,7 +70,7 @@ Return every discovered resource: `uri`, `name`, `description`, `mime_type`, plu
 
 ### `call_mcp_tool(name, arguments) -> Any`
 
-Invoke a tool directly by its fully-qualified `"server/tool"` name. Use this when you want explicit control of the loop instead of delegating to `chat_with_tools`.
+Invoke a tool directly by its fully-qualified `"server/tool"` name. Use this when you want explicit control of the loop instead of delegating to `chat_with_tools`. The text parts of the result are joined with newlines. A result with `isError` raises `RuntimeError`.
 
 ```python
 result = llm.call_mcp_tool("fs/list_directory", {"path": "/tmp"})

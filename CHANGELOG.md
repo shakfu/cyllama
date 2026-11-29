@@ -20,7 +20,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ---
 
-## [Unreleased]
+## [1.0.0rc1]
+
+### Added
+
+- **`cyllama.whisper` exports `load_wav_file` and `resample_audio`**, the WAV reader and resampler `cyllama transcribe` uses. The README transcription example called an undefined loader.
 
 ### Changed
 
@@ -38,12 +42,52 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 - **ACP parameter errors use JSON-RPC codes.** A missing session answers -32001 and a bad parameter -32602; both were -32603. Handlers raise the new `jsonrpc.RpcError` to set a code. A plain `ValueError` stays -32603, since it may be an internal fault.
 
+- **The shared sampler chain follows llama.cpp's `common_sampler_init`.** `LLM`, `Chat`, batching and both servers ran min-p before top-k and top-p, with `min_keep=1`. Top-n-sigma replaced the truncation links, and mirostat kept the penalty links. The order is now top-n-sigma, top-k, top-p, min-p, temp, with `min_keep=0`, and mirostat chains hold only temp and mirostat. Sampled output changes for the same seed.
+
+- **Server sampling defaults follow llama-server, and requests accept `top_k`.** Both servers default to top_k 40 and top_p 0.95; they used top_k 0 and top_p 1.0. `top_k` in the request body must be an integer >= 0 (0 disables it); anything else is 400. This reverses the OpenAI `top_p` default chosen in 1.0.0a1.
+
+- **`python -m cyllama.llama.cli` samples with its flags.** The chain was a lone greedy link, so `--temp`, `--top-k`, `--top-p`, `--min-p`, `--typical`, the penalty flags, `--mirostat*`, `--logit-bias` and `--seed` were parsed and ignored. The chain follows llama-cli's order and is greedy only at `--temp 0`. `--repeat-penalty` defaults to 1.0, as upstream, instead of 1.1, and `--logit-bias` is repeatable.
+
+- **`python -m cyllama.llama.cli` reads every flag it accepts, as llama-completion does.** About 30 flags were parsed and ignored. These now work:
+
+  - chat: `-cnv`/`-no-cnv`, `-st`, `-sys`, `--chat-template`, `--jinja`;
+
+  - input: `-r`, `--in-prefix-bos`, `-mli`, `--color`;
+
+  - state: `--prompt-cache*`, `--ctx-shift`/`--keep`, `-gan`/`-gaw`;
+
+  - devices: `-mg`, `-ts`, `-sm`, `-nkvo`, `--no-flash-attn`;
+
+  - logging: `--log-disable`, `--log-file`.
+
+  Flags llama-completion lacks are now unrecognized arguments: `--chunks`, `--print-freq`, `--threads-batch-infer`, `--tfs`, `-ins`, `--simple-io`, `--no-cache`, `--timing`, `--log-enable`/`--log-new`/`--log-append`. `--use-jinja` is now `--jinja`. As upstream, conversation mode turns on when the model has a chat template, so pass `-no-cnv` for plain completion. llama.cpp logs go to stderr unless `--log-disable` is given, and `-n -1` no longer stops at 1000 tokens.
+
+- **Interactive `cyllama chat` honours `--system`, `--template` and `--verbose`**; it dropped them. `--json` without `-p` is an error instead of being ignored.
+
+- **`ReActAgent` decodes strict-JSON tool arguments once.** A second unescape after `json.loads` turned `"C:\\new"` into a newline, which corrupted `edit_file` content holding a literal backslash-n. The fallbacks for malformed JSON from small models still unescape.
+
+- **`AsyncReActAgent` takes its loop limits from `ReActAgent`** (2 same actions, 4 same tool calls). It defaulted to 3 and 5.
+
+- **`estimate_gpu_layers` and `estimate_memory_usage` match llama.cpp's own load log.** On Llama-3.2-1B at n_ctx 2048:
+
+  - weights: 1252 MiB, read from the GGUF tensor table; it was 160 MB. The fallback indexed its quantization table by GGML type instead of `llama_ftype`, so Q8_0 got the Q5_1 factor.
+
+  - KV cache: 64 MiB; it was 256. The formula multiplied by `batch_size` and `n_parallel`, and ignored grouped-query attention. Head size now comes from `attention.key_length`, which doubles the qwen3 estimate to match llama.cpp.
+
+  - compute buffer: 278 MiB; it was 1471. It is fitted to llama.cpp's reservation, within 10% on 7 GGUFs.
+
+  `MemoryEstimate.layers` is now the `n_gpu_layers` value llama.cpp expects. It counts the output layer, which is offloaded first, so full offload is `n_layer + 1`. `vram` is the estimated usage, not the budget, and a multi-GPU split is proportional to each GPU's free memory. `batch_size` now means `n_batch` (default 2048), with new `n_ubatch` and `flash_attn` arguments. `flash_attn` defaults to `None` (auto), sized as flash attention on, since llama.cpp's auto enables it on CPU and CUDA. `ctx_size` is no longer clamped to the training context, since llama.cpp does not clamp it.
+
 ### Fixed
 
 - **Process aborts now raise.** llama.cpp, whisper.cpp or stable-diffusion.cpp asserted, and the interpreter exited, in these cases:
+
   - `MtmdContext.eval_chunks` and `MtmdAudioGenerator.step_prompt` with `n_batch` above the context's n_batch;
+
   - `LlamaContext.process()` with an ENCODE batch, or any batch on a context without memory (BERT), over n_ubatch;
+
   - `WhisperContext.token_to_str` with an unknown id (now `IndexError`);
+
   - `canny_preprocess` and `Upscaler.upscale` on an empty image (now `ValueError`).
 
 - **A context created with `ctx_other` raises once that context is closed.** It kept the raw pointer and read the closed context's KV cache.
@@ -93,12 +137,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 - **TTS accepted each token into the sampler twice.** `LlamaSampler.sample()` already accepts.
 
 - **Server fixes.**
+
   - `/v1/embeddings` embeds token-id inputs as tokens, as llama-server does; they were embedded as the text `"123"`. A non-object body or bad input shape gets 400, not 500. This adds `Embedder.embed_tokens`.
+
   - Streaming honours `stream_options.include_usage` with a final usage chunk.
+
   - `usage` counts sampled tokens instead of re-tokenizing the output.
+
   - An assistant message with `content: null` (tool calls) is accepted; it was a 400.
+
   - `EmbeddedServer` no longer caps a request without `max_tokens` at 100 tokens.
+
   - `LlamaServer.wait_for_ready` brackets IPv6 hosts and polls loopback for `0.0.0.0` and `::`; it built `http://:::8080`.
+
+- **`GGML_<BACKEND>=ON` builds that backend.** `CMakeLists.txt` honoured only `1` and `0`, while `manage.py` also accepts `ON`/`TRUE`/`YES`. So `GGML_CUDA=ON make build` built CUDA dependencies and a CPU-only extension. Both now parse the same values; an unknown value warns.
+
+- **A cancelled `LLM` run reports `finish_reason="cancelled"`.** It reported `"stop"`, the same as a natural end. `ConstrainedAgent` now fills `AgentMetrics.tokens_generated`; it stayed 0.
 
 - **`--stats` prints prompt and generation timings.** `GenerationStats.prompt_time` and `generation_time` were never set. `BatchGenerator` reports `finish_reason="length"` when `max_tokens` cuts a sequence off.
 
@@ -107,14 +161,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 - **ACP.** File tools refused nothing: an absolute path, `..` or a symlink reached files outside the session cwd. Paths are now resolved and confined; a refused write is never offered to the user. A `session/cancel` sent while its prompt was still queued was dropped. `ConstrainedAgent` tool errors lacked the `Error` prefix, so ACP reported failed calls as `completed`. A cancel during a tool call left the call `in_progress` on the client; it now gets a final `failed` update, since ACP has no cancelled status.
 
 - **MCP.**
+
   - The HTTP transport speaks Streamable HTTP (spec 2025-06-18). It sends `Accept`, reads SSE replies, keeps `Mcp-Session-Id` and deletes the session on disconnect. An SSE reply failed as invalid JSON, and session-based servers rejected every request after initialize.
+
   - When an HTTP server ends the session (404), the client re-initializes and retries the request once, as the spec requires. It raised, and every later call failed until the caller reconnected.
+
   - `initialize` negotiates the protocol version; it always sent 2024-11-05, with a stale `clientInfo.version` of 0.1.10.
+
   - stdio skips non-JSON stdout lines, which raised out of `send_request`. It also answers `ping` while idle. Its queue is bounded at 64 messages.
+
   - Plain `http://` to a non-loopback host logs a warning.
+
   - `JsonRpcServer.send_request` leaked a pending entry when the response arrived as the timeout expired.
 
 - **RAG.** `AsyncRAG.close()` freed the store and models under a running query or stream. It now waits, and a stream suspended across `close()` raises on resume. `PgVectorStore` stayed in an aborted transaction after a failed statement, so every later call failed. It also skipped the source record for an empty file, so the file was re-indexed every run. `SqliteVectorStore.open()` leaked `sqlite3.OperationalError` when the extension failed to load. A closed `HybridStore` raised `RuntimeError` instead of `VectorStoreError`.
+
+- **`create_rag_tool` and `async_search_knowledge` keep `rag.config`.** Each search built a fresh `RAGConfig(top_k=...)`, dropping the reranker, `similarity_threshold` and the other settings.
+
+- **`DirectoryLoader` recurses with plain patterns, and `exclude` matches at any depth.** With `recursive=True`, `"*.txt"` read only the top level. `"*.log"` in `exclude` kept `sub/a.log`.
+
+- **A failed agent inside `agent_node` fails the workflow.** It stored `""` and the workflow reported success.
 
 ## [1.0.0a1]
 
@@ -145,35 +211,55 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 ### Fixed
 
 - **Release tooling agrees on one version and one macOS target.**
+
   - `manage.py bump` parses PEP 440 pre-releases. It rejected the current `1.0.0a0`; `--pre` and `--release` now step through them.
+
   - `manage.py --version` reads `pyproject.toml`; it printed 0.0.4. The unused Makefile `VERSION` (0.1.20) is gone.
+
   - `MACOSX_DEPLOYMENT_TARGET` is 11.0 everywhere, as CI builds. The Makefile used 14.7, `manage.py` 12.6, and the legacy wheel path 10.9.
+
   - `make check` refuses macOS wheels not tagged `macosx_11_0`, which marks a local build that delocate never repaired.
 
 - **Every wheel build audits run paths and hardening.** `scripts/audit_wheel.py` now fails a wheel with a run path that is not `$ORIGIN`- or `@`-relative, or with a Linux extension lacking RELRO or BIND_NOW. It ran on the two Windows legs only; every build leg now runs it. It flags the 1.0.0a0 macOS CPU wheels. It also no longer reports delocate's `/DLC/...` install ids as external dependencies.
 
 - **ACP follows the protocol schema.** Most messages were off-spec: `protocolVersion` was a date string, capabilities were under `capabilities` not `agentCapabilities`, prompts were read from `content` not `prompt`, `session/update` had no `update`/`sessionUpdate` envelope, `fs/*` used `contents` and no `sessionId`, and `stopReason` could be the non-existent `error`. Now:
+
   - `session/load` replays the conversation.
+
   - Each prompt includes the session's earlier turns (up to 8000 characters); each one used to start from scratch.
+
   - `session/new` connects the stdio MCP servers it names.
+
   - `session/cancel` aborts generation in flight.
+
   - Updates are sent before the prompt's response, as the spec requires.
+
   - Editor-backed tools are offered only for the capabilities the client advertises.
+
   - Relative paths resolve against the session's `cwd`.
+
   - `terminal/*` calls carry the session, kill a command that times out, and always release the terminal.
 
 - **A bad line no longer ends the JSON-RPC server.** A blank line was taken as EOF; a non-JSON line, an array, or an id of the wrong type ended the stream with no reply. Blank lines are skipped, a malformed message gets a `-32700`/`-32600` error and the stream goes on, and lines over 16 MB are refused.
 
 - **Workflow scheduling.**
+
   - A streaming `agent_node` with a `timeout` never timed out.
+
   - Two concurrent `arun()` calls on one compiled workflow crossed their events and could hang.
+
   - Cancelling a run or closing its stream was swallowed and turned into a failed result.
+
   - A timed-out sync node kept `asyncio.run` waiting up to 300 s and blocked interpreter exit. Sync nodes now run on daemon threads.
 
 - **Agent output parsing.**
+
   - `Answer:` or `Action:` inside a thought ("the answer: is unclear") ended the run or was taken as the action; both must now start a line.
+
   - Namespaced MCP tool calls (`server/tool(n=5)`) parse with unquoted arguments; the second argument used to be dropped.
+
   - A critic's "unacceptable" or "cannot accept" no longer counts as acceptance (`verdict_accepts`).
+
   - `plan_and_execute` runs at most `max_steps` (default 20) plan steps.
 
 - **`calculator` bounds integer results.** The exponent cap alone allowed `((9**999)**999)**999`, a ~3e9-bit result computed while holding the GIL; results over 100,000 bits are refused.
@@ -181,16 +267,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 - **Servers render the model's chat template.** Both servers sent `System:/User:/Assistant:` text, which instruct models are not trained on. They now use the template as `LLM.chat` does, with one BOS token.
 
 - **The servers handle concurrent and malformed requests.**
+
   - `PythonServer` is threaded with a 30 s socket timeout; it served one connection at a time, so a stalled client blocked every request.
+
   - Both servers queue a request for a free slot for up to `ServerConfig.slot_wait_s` (60 s), then answer 503.
+
   - Concurrent embedding requests are queued; they used to get a 500.
+
   - Malformed fields (a string `max_tokens`, a non-string `stop`, an array body) get a 400 naming the field instead of a 500.
+
   - `EmbeddedServer.start()` no longer replaces the application's SIGINT/SIGTERM handlers; `wait_for_shutdown()` installs them for its duration only, on the main thread.
 
 - **RAG backends agree on scores and ids.**
+
   - Qdrant `l2`/`l1` and Chroma `l2` now return `-distance`, as the SQLite and pgvector stores do. A threshold is a minimum score everywhere; `RAGConfig.similarity_threshold` accepts negative values, since its `[0, 1]` check filtered out every result on a distance metric.
+
   - Chroma and Qdrant seed new ids past the largest existing id. The row count reused a live id after a delete, and Qdrant's upsert then overwrote that chunk.
+
   - Chroma and Qdrant refuse to reopen a collection with a different metric or dimension.
+
   - Sources are keyed by resolved path: `a/README.md` and `b/README.md` collided as one "edited" file. Databases indexed before this keep their basename labels, so an edited file indexed under one is added as a new source.
 
 - **`DirectoryLoader(recursive=False)` works.** `lstrip("*/")` stripped a character set: `**/*.txt` became `.txt`, and the default `**/*` became an empty pattern that raised.
@@ -198,36 +293,61 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 - **`HybridStore` keyword search.** A `"` in the query raised `OperationalError`, and rows already in the database when the FTS table was created were invisible to keyword search; they are now indexed.
 
 - **Binding fixes.**
+
   - mtmd `get_output_embeddings`/`get_output_embd` check dimensions against the model and the last encoded chunk instead of reading past the buffer with caller-supplied sizes. `tokenize` rejects an unbound `MtmdBitmap`.
+
   - `Upscaler`, `Adetailer` and `WhisperVadContext` take a busy lock, so `close()` from another thread no longer frees the context under a running call.
+
   - `Adetailer.detail` uses the current sample parameters; it used the values from construction.
+
   - SD preview frames are invalidated when the callback returns, so a kept frame raises instead of reading freed memory.
+
   - `SDImage.from_numpy` rejects float arrays (a `[0, 1]` image became all 0s and 1s), out-of-range integers, and shapes other than 2-D or 3-D; a 4-D array leaked its buffer.
+
   - `SDContext` validates its five remaining model paths.
+
   - stb reads UTF-8 paths on Windows and refuses images over 32768 px per side.
+
   - `detokenize` keeps leading whitespace.
+
   - `metadata()` no longer truncates a value of exactly 1024 bytes.
+
   - `set_abort_callback(None)` clears the callback.
+
   - A progress callback that returns `None` no longer aborts the load.
+
   - `LlamaContext.default_params()` returns params.
 
 - **`cyllama transcribe` applies its flags.**
+
   - It used one thread by default (`threading.active_count()`); it now uses the physical cores.
+
   - Beam size, best-of, `--max-len`, `--max-context`, thresholds, `--prompt`, `--suppress-regex`, `--detect-language` and `--no-fallback` were parsed and dropped. They now reach whisper; beam search is used when `--beam-size` exceeds 1, as upstream whisper-cli does, which makes the default slower.
+
   - `-o` names the outputs, and two inputs with the same file stem are refused instead of overwriting each other.
+
   - The model loads once for all inputs.
+
   - `--processors`, `--offset-n`, `--output-words` and `--print-colors` print a warning that they are unsupported.
 
 - **`cyllama sd` applies its flags.** `video` passes `--init-img`, `--end-img`, `--eta` and `--moe-boundary`; it loaded the images and dropped them. `img2img`, `inpaint` and `controlnet` default to the input image's size; a default `--width` of 512 made that unreachable.
 
 - **Inputs that aborted or segfaulted the interpreter now raise.**
+
   - `LlamaContext.decode`/`encode` raise `ValueError` for a batch over `n_batch`, or over `n_ubatch` when attention is non-causal. llama.cpp `GGML_ASSERT`s both.
+
   - An invalid grammar, or a missing root rule, raises `ValueError` in `add_grammar`. It used to add a NULL link, which crashed the next `sample()`.
+
   - `LlamaVocab` accessors and `detokenize` raise `IndexError` for a token id outside the vocabulary; llama.cpp's `.at()` threw `std::out_of_range` through the C ABI.
+
   - `sample()`/`accept()` raise `RuntimeError` on a token the grammar rejects, and `add_grammar_lazy_patterns` on an invalid regex (`except +`).
+
   - `LlamaBatch` rejects negative sizes and `n_seq_max < 1`, token writes to an `embd` batch, and use after `close()`.
+
   - `GGUFContext` accessors raise on an unopened or closed context and on out-of-range key or tensor ids.
+
   - `SDImage.load_ppm` raises on a truncated file instead of reading past the buffer.
+
   - `set_ref_images`/`set_pm_id_images` raise `TypeError` on a non-`SDImage` element instead of reading unrelated memory, and keep the previous images when they raise.
 
 - **Long prompts no longer abort the servers.** `ServerSlot`, grammar generation, the CLI and speculative drafting decode the prompt in `n_batch` chunks. With the `ServerConfig` defaults, one request of 2049-4095 tokens killed the server. `LLM` chunks by the context's own `n_batch`, which differs from `config.n_batch` when a context is reused. `Embedder` truncates to `n_batch`, and `Reranker` sizes its batch to `n_ctx`.
@@ -253,8 +373,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 - **`Tool.timeout` applies in every agent.** Only `ReActAgent` honoured it. `ConstrainedAgent` and workflow `tool_node` called the tool directly, so a hung tool blocked them. All three now dispatch through `agents.tools.call_tool`, which also carries the caller's context variables into a timed tool's thread.
 
 - **Contract checks see what the tool sees.**
+
   - `contract_assert` under `ENFORCE` stops the run. Both inner agents caught its `ContractTermination` as a tool error and carried on, so the model never saw the stop. Tools can raise the new `AgentTermination` base class to stop a run the same way.
+
   - Preconditions get coerced arguments: `count="5"` failed `args["count"] > 0` with a `TypeError`, which counted as a violation.
+
   - With `agent_type="constrained"`, postconditions get the tool's arguments and raw result instead of `{}` and the rendered string.
 
 - **`BatchGenerator` and `GrammarConstrainedLLM` honour all sampling settings.** Each built its own sampler chain: `BatchGenerator` dropped penalties, DRY and mirostat, and grammar generation fixed the penalty window at 64 and ignored frequency and presence penalties. They now share `build_sampler` (`cyllama.llama.generation`) with `LLM`, `ServerSlot` and `chat.py`. `ServerSlot` keeps its previous chain; which request fields it honours is still open.
@@ -274,13 +397,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 - **CI publishes to PyPI by trusted publishing, behind an off switch.** Both `publish_to_pypi` jobs referenced a `PYPI_API_TOKEN` secret that was never set, so CI publishing could not have worked. They now use OIDC trusted publishing and run only when the repository variable `PYPI_TRUSTED_PUBLISHING` is `true`. The GPU workflow publishes one job per distribution, since PyPI documents the minted token as project-scoped. Setup steps are in `docs/dev/pypi-deployment.md`.
 
 - **ACP fixes from a first run in Zed.**
+
   - A failed tool call no longer ends the turn. ACP stopped on any agent error, including parse errors the ReAct agent recovers from, and showed the error as the reply. `ConstrainedAgent`'s recoverable tool error is now tagged like ReAct's so the same rule applies.
+
   - ReAct steps under ACP get 2048 tokens instead of 512. A `write_file` holding a whole file was cut off mid-call; the parse error now tells the model its output may have been cut off.
+
   - ReAct takes the last `Answer:` block. Qwen3 answered, kept reasoning, then answered again, and all of it became the reply.
+
   - `agentInfo.version` reports the package version instead of a stale "0.2.0".
+
   - New `edit_file(path, old_text, new_text)` tool replaces one exact occurrence of `old_text`, and `write_file` now refuses existing files. In Zed, Qwen3-4B rewrote whole files through `write_file` to change a few lines and dropped the rest; an edit sends only the changed text. A call that cannot apply fails before the permission prompt.
+
   - `cyllama agent acp --inner-agent constrained` selects `ConstrainedAgent`, whose grammar-constrained tool calls always parse. `ACPAgent` supported it; the CLI did not expose it.
+
   - `ConstrainedAgent` with no tools failed every turn. The grammar's empty `tool_name` enum allowed `"tool_name":  ,`, which is not JSON. With no tools the schema now allows only an answer. ACP hits this when a client advertises no fs or terminal capability.
+
   - An action that failed to parse gets a tool-call title from its text. The title was `null`, Zed dropped the call, and then showed "Tool call not found" for its result.
 
 - **Server `top_p` is applied, and `finish_reason` reports `"length"`.** Both servers parsed `top_p` but always sampled with 1.0, and always returned `finish_reason: "stop"`, so a client could not tell a truncated answer from a finished one. `top_p` now defaults to 1.0 (OpenAI's default) rather than the unused 0.9, so requests that omit it sample as before.
@@ -290,8 +421,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 - **`check_vendor` checks whisper.cpp's ggml headers against llama.cpp.** Since whisper builds against llama.cpp's ggml, its committed `ggml*.h` are llama.cpp's copies; the check still compared them with whisper's bundled ggml and failed on every push.
 
 - **`VectorStoreProtocol` declares `delete` and the shared semantics.** Every store implemented `delete(ids)`; the protocol left it out. Its docstring now states the rules the conformance suite checks:
+
   - Scores are higher-is-better and a threshold is a minimum.
+
   - IDs are not reused after a delete.
+
   - A closed store raises `VectorStoreError`, now a `RuntimeError` subclass, which Chroma and Qdrant raise in place of a bare `RuntimeError`.
 
 - **`Embedder.embed_batch` packs several texts per decode.** Up to 16 texts, one sequence each, share a batch of up to `min(n_ctx, n_batch)` tokens; each text was its own decode. 200 short texts embed 2.1x faster (bge-small, CPU). The context uses a unified KV cache so packed texts share `n_ctx`. Packed vectors match single ones to cosine 0.9999; rounding differs with batch shape. `embed_documents` uses it too.
@@ -441,6 +575,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
   It ignores delvewheel's `-<hash>.dll` suffixes on purpose, so a plugin still importing a renamed DLL (the 0.4.2 `ggml-base.dll` bug in `docs/dev/windows-dll-mangling.md`) fails the audit. Visual C++ redistributables never count as system DLLs, even when present in System32. The existing `ctypes.WinDLL()` smoke test cannot catch that case, because the runner it runs on has the redistributable. A new "Audit built wheels" step runs the script in `_gpu-build-vulkan-windows.yml` and `_gpu-build-cuda-windows.yml` before upload. The Linux (`readelf`) and macOS (`otool`) checks came along with the port but are not wired into any workflow yet; they have not been run against cyllama's wheels. Covered by `tests/test_audit_wheel.py`.
 
 - **Decision models: `score_bias` and four more types.** `DecisionModel` now reads `<arch>.decision.score_bias.<n_levels>.<level>` and adds it to the level's score before the softmax, as upstream does. Without it, a model that ships a bias would answer score questions differently from `llama-server`. New types:
+
   - `pplx-decider` and `vllm-d3` use lev's label tokens.
 
   - `vllm-d3` also accepts a null `state` and a missing `instructions`, returns non-text score legends as canonical JSON, and computes confidence from entropy.

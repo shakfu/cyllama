@@ -8,7 +8,7 @@ This document maps the canonical agent patterns from the literature onto their c
 
 - **Gap** — what's missing or possible as a future refinement, if anything.
 
-The six "worth-doing" pattern gaps identified in the original audit have all landed; the [Gap summary](#gap-summary) records what shipped and what residual refinements remain. Patterns the framework intentionally does not support are explicitly listed.
+The [Summary table](#summary-table) lists where each pattern lives; [Gaps](#gaps) lists the remaining refinements. Patterns the framework intentionally does not support are explicitly listed.
 
 For the broader question "should I use schema or contracts for X?" see [`contracts.md`](contracts.md) and [`../dev/contract-agent.md`](../dev/contract-agent.md).
 
@@ -100,7 +100,7 @@ ToT requires forking the generation state at each thought node and exploring mul
 
 Implementing ToT would require: (a) branch snapshot / restore wired into the `LLM` generation path, and (b) a branching agent loop that maintains a frontier of candidate states with scoring. Significant new machinery; non-trivial value for cyllama's typical user.
 
-**Gap**: structurally hard. See [Gap summary](#gap-summary) -- explicitly **not on the roadmap** unless a use case forces it.
+**Gap**: structurally hard. See [Gaps](#gaps) -- explicitly **not on the roadmap** unless a use case forces it.
 
 ---
 
@@ -300,7 +300,7 @@ result = flow.run(query="...")
 
 A workflow's native API is kwargs-only (`flow.run(**state)`); to plug it into the multi-agent layer, call `flow.as_agent()` to get an `AgentProtocol`-conformant adapter. `agent_as_tool(flow.as_agent(), ...)`, `ReflectionLoop(flow.as_agent(), critic.as_agent(), ...)`, and `TieredAgentTeam(workers=[AgentRole("research", flow.as_agent(), ...)])` all work via the same explicit-adapter pattern. Workflows nest one inside another via `workflow_node(inner, name="research")`; inner events forward into the outer event stream with `source` / `parent_event_id` set so streaming UIs can render the tree.
 
-Other capabilities (all landed in the Phase 1-5 rollout):
+Other capabilities:
 
 - Parallel level execution (`asyncio.gather`); sync nodes dispatched on `asyncio.to_thread`.
 
@@ -316,7 +316,7 @@ Other capabilities (all landed in the Phase 1-5 rollout):
 
 - PEP 484 `Workflow[StateT]` generic for typed state.
 
-**Reference**: `cyllama/agents/workflow.py`; design + per-phase notes in [`workflow.md`](workflow.md); tests in `tests/test_agents_workflow.py`.
+**Reference**: `cyllama/agents/workflow.py`; design in [`workflow.md`](workflow.md); tests in `tests/test_agents_workflow.py`.
 
 ---
 
@@ -334,20 +334,9 @@ Other capabilities (all landed in the Phase 1-5 rollout):
 | 8. Autonomous / AutoGPT | Intentionally not supported | counter to bounded-loop design stance |
 | 9. Workflow / State-Machine | First-class | `Workflow` / `CompiledWorkflow` (`workflow.py`); decorator sugar (`@flow.node`, `@flow.route`) over explicit StateGraph |
 
-## Gap summary
+## Gaps
 
-All six tractable pattern gaps from the original audit have **landed**. The table below records what was added, where it lives, and the tests that pin each helper.
-
-| Rank | Gap | Status | Where | Tests |
-|---|---|---|---|---|
-| **1** | `ReflectionLoop` (Reflection/Reflexion) | **Landed** | `composition.py` | `tests/test_agents_composition.py::test_reflection_loop_*` |
-| **2** | `rag_as_tool` (RAG agents) | **Landed** | `composition.py` | `tests/test_agents_composition.py::test_rag_as_tool_*` |
-| **3** | `SemanticMemory` (long-term memory) | **Landed** | `memory.py` | `tests/test_agents_memory.py` |
-| **4** | `plan_and_execute` (Plan-and-Execute) | **Landed** | `composition.py` | `tests/test_agents_composition.py::test_plan_and_execute_*` |
-| **5** | `mcp_agent_tool` (cross-process) | **Landed** | `composition.py` | `tests/test_agents_composition.py::test_mcp_agent_tool_*` |
-| **6** | `Workflow` (DAG / State-Machine, §9) | **Landed** (Phases 1-5) | `workflow.py` | `tests/test_agents_workflow.py` |
-
-Documented gaps that remain (each is a future extension, not a missing fundamental):
+Documented gaps (each is a future extension, not a missing fundamental):
 
 - **Streaming sub-agent events across MCP** -- `mcp_agent_tool` returns a single value per call; streaming would require the MCP server-streaming RFC to stabilize.
 
@@ -371,7 +360,7 @@ These appear in the table above but won't be addressed without a forcing use cas
 
 ### Positioning consequence
 
-Every landed gap closes a **reliability or composition** gap (reflection loops, RAG bridging, persistent memory, plan-then-execute, bounded workflows). Every "not on roadmap" item needs **unbounded autonomy or branching search** (sections 4 and 8).
+Every helper above closes a **reliability or composition** gap (reflection loops, RAG bridging, persistent memory, plan-then-execute, bounded workflows). Every "not on roadmap" item needs **unbounded autonomy or branching search** (sections 4 and 8).
 
 This isn't accidental. cyllama leans into bounded, observable, schema-constrained behavior (loop detection, `max_iterations`, `Annotated[]` markers, ContractAgent invariants); it explicitly declines unbounded autonomy. Workflows (section 9) stay bounded by `max_steps` and invariants. Users who want unbounded autonomy should reach for an autonomy-first framework. Users who want debuggable, schema-grounded, locally-runnable agents are in the right place.
 

@@ -110,6 +110,17 @@ print(f"Embedding: {result.embedding[:5]}...")
 print(f"Token count: {result.token_count}")
 ```
 
+### embed_tokens()
+
+Embed token ids as given, with no BOS or EOS added, as llama-server does:
+
+```python
+ids = [101, 7592, 2088, 102]  # ids from the embedding model's vocabulary
+result = embedder.embed_tokens(ids)  # EmbeddingResult; result.text is ""
+```
+
+An empty list or an id outside `[0, n_vocab)` raises `ValueError`.
+
 ### embed_iter()
 
 Generator for memory-efficient batch embedding:

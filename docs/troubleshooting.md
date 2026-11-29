@@ -488,6 +488,14 @@ async def parallel_generation():
         results = await asyncio.gather(task1, task2)
 ```
 
+## Threading Issues
+
+### "RuntimeError: ... is currently being used by another thread" or "... is in use by a native call"
+
+**Cause:** Two threads used one `LLM`, `LlamaContext`, `LlamaSampler`, `MtmdContext` or `WhisperContext` at once. A `close()`, or a KV-cache, logits or state call, during a running decode raises the same way. The guard raises; it does not wait.
+
+**Solution:** create one instance per thread, or serialize calls with `AsyncLLM` or your own lock. Close an object only after its last call returns. See [Threading](threading.md).
+
 ## Whisper Issues
 
 ### "Invalid audio format"

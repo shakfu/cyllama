@@ -395,7 +395,7 @@ if __name__ == "__main__":
 
     print(f"Model: {MODEL}")
     print(f"Recommended GPU layers: {estimate.layers}")
-    print(f"Estimated VRAM: {estimate.vram / 1024 / 1024:.0f} MB")
+    print(f"KV cache for those layers: {estimate.vram_kv / 1024 / 1024:.0f} MB")
 ```
 
 ### Model Information

@@ -335,6 +335,9 @@ def test_load_model_basic(cli: LlamaCLI, test_model_path, mocker: MockerFixture)
         model=test_model_path,
         numa=False,
         n_gpu_layers=-1,
+        main_gpu=0,
+        split_mode="layer",
+        tensor_split=None,
         no_mmap=False,
         mlock=False,
         ctx_size=4096,
@@ -350,10 +353,27 @@ def test_load_model_basic(cli: LlamaCLI, test_model_path, mocker: MockerFixture)
         yarn_beta_slow=1.0,
         yarn_orig_ctx=0,
         no_perf=False,
+        no_kv_offload=False,
+        no_flash_attn=False,
         n_predict=-1,
         keep=0,
         lora=[],
         lora_scaled=[],
+        # sampling flags, as the parser defaults them
+        seed=-1,
+        temp=0.8,
+        top_k=40,
+        top_p=0.95,
+        min_p=0.05,
+        typical=1.0,
+        repeat_last_n=64,
+        repeat_penalty=1.0,
+        frequency_penalty=0.0,
+        presence_penalty=0.0,
+        mirostat=0,
+        mirostat_lr=0.1,
+        mirostat_ent=5.0,
+        logit_bias=[],
     )
 
     cli._load_model(args)
@@ -391,6 +411,9 @@ def test_load_model_failure(cli: LlamaCLI, test_model_path, mocker: MockerFixtur
         model=test_model_path,
         numa=False,
         n_gpu_layers=-1,
+        main_gpu=0,
+        split_mode="layer",
+        tensor_split=None,
         no_mmap=False,
         mlock=False,
         ctx_size=4096,
@@ -406,6 +429,8 @@ def test_load_model_failure(cli: LlamaCLI, test_model_path, mocker: MockerFixtur
         yarn_beta_slow=1.0,
         yarn_orig_ctx=0,
         no_perf=False,
+        no_kv_offload=False,
+        no_flash_attn=False,
         n_predict=-1,
         keep=0,
     )
@@ -525,10 +550,9 @@ def test_run_embedding_mode(cli, mocker: MockerFixture):
 def test_run_context_size_validation(cli, mocker: MockerFixture):
     """Test context size validation."""
     mock_parse = mocker.patch.object(cli, "_parse_args")
+    mocker.patch.object(cli, "_setup_logging")
     mock_load = mocker.patch.object(cli, "_load_model")
-    mock_prompt = mocker.patch.object(cli, "_load_prompt")
-    mock_tokenize = mocker.patch.object(cli, "_tokenize_prompt")
-    mock_generate = mocker.patch.object(cli, "_generate_text")
+    mocker.patch.object(cli, "_start", return_value=0)
     mock_print = mocker.patch("builtins.print")
 
     # Test with context size too small
@@ -538,9 +562,6 @@ def test_run_context_size_validation(cli, mocker: MockerFixture):
         interactive=False,
         interactive_first=False,
     )
-    mock_prompt.return_value = "test"
-    mock_tokenize.return_value = [1, 2, 3]
-
     cli.run()
 
     # Should print warning and adjust context size
