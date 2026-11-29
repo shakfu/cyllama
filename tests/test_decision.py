@@ -1,14 +1,16 @@
 """Decision models (cyllama.llama.decision) and the /v1/systemone server route.
 
-Expected answers are pinned from upstream llama-server b11669 on CPU. Each
+Expected answers come from a live upstream llama-server: CYLLAMA_UPSTREAM_SERVER,
+else `llama-server` on PATH. Tests that need it skip when neither is found. Each
 model's tests skip when its file is not in models/. `make llama-server` builds
-upstream llama-server and then runs test_parity_* against it live; to rerun
-them without a rebuild, set CYLLAMA_UPSTREAM_SERVER=build/llama-server/bin/llama-server.
+upstream llama-server and then runs test_parity_* against it.
 """
 
 import json
 import math
+import contextlib
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -74,56 +76,7 @@ README_REQUEST = {
     },
 }
 
-# answers to README_REQUEST from llama-server on CPU: laya at b11960, the others at b11669
-REFERENCE = {
-    "laya": {
-        "route": {"technical": 0.0027778267852351826, "billing": 0.9873963845675627, "shipping": 0.009825788647202125},
-        "angry": 0.7831579958311968,
-        "urgency": {
-            "0": 0.03797997546081091,
-            "1": 0.4639874325598967,
-            "2": 0.046881873544190295,
-            "3": 0.4511507184351022,
-        },
-        "input_tokens": 136,
-    },
-    # lev evaluates the choice in both option orders, and noul on a 0-8 rating scale
-    "lev": {
-        "route": {"technical": 0.03278958348473803, "billing": 0.9173960991888612, "shipping": 0.04981431732640077},
-        "angry": 0.5342454471717734,
-        "urgency": {
-            "0": 0.10380830970927919,
-            "1": 0.40266772328446254,
-            "2": 0.28851389779393277,
-            "3": 0.20501006921232554,
-        },
-        "input_tokens": 488,
-    },
-    "kev": {
-        "route": {"technical": 0.07683691812608494, "billing": 0.888359381709618, "shipping": 0.034803700164297006},
-        "angry": 0.8265318206580728,
-        "urgency": {
-            "0": 0.042149931595311614,
-            "1": 0.19010094529487226,
-            "2": 0.21037625840210858,
-            "3": 0.5573728647077075,
-        },
-        "input_tokens": 106,
-    },
-    "lfm2-d1-omni": {
-        "route": {"technical": 0.0012363145224966168, "billing": 0.9987139813165001, "shipping": 4.970416100308494e-05},
-        "angry": 0.3794288830523013,
-        "urgency": {
-            "0": 0.005675338866501018,
-            "1": 0.9865855906695629,
-            "2": 0.003307158356302457,
-            "3": 0.004431912107633534,
-        },
-        "input_tokens": 152,
-    },
-}
-UPSTREAM = REFERENCE["laya"]
-# GPU backends differ from the CPU reference: laya on M1 Metal at b11960 is 3.2e-3 off in
+# GPU backends differ from upstream on CPU: laya on M1 Metal at b11960 is 3.2e-3 off in
 # `angry`, with cyllama equal to upstream llama-server on each backend
 TOL = 5e-3
 
@@ -168,6 +121,55 @@ def _post(port, path, body):
 def _get(port, path):
     with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}") as resp:
         return json.load(resp)
+
+
+UPSTREAM_SERVER = os.environ.get("CYLLAMA_UPSTREAM_SERVER") or shutil.which("llama-server")
+needs_upstream = pytest.mark.skipif(
+    not UPSTREAM_SERVER, reason="llama-server not found: set CYLLAMA_UPSTREAM_SERVER or add it to PATH"
+)
+
+
+@contextlib.contextmanager
+def _upstream(model_file, n_ubatch):
+    """Run upstream llama-server on CPU for ``model_file``; yield its port."""
+    port = _free_port()
+    proc = subprocess.Popen(
+        [
+            UPSTREAM_SERVER,
+            "-m",
+            str(model_file),
+            "--port",
+            str(port),
+            "--host",
+            "127.0.0.1",
+            "-c",
+            "4096",
+            "-b",
+            "4096",
+            "-ub",  # the ubatch split changes the results by more than float rounding
+            str(n_ubatch),
+            "-np",
+            "1",
+            "-ngl",
+            "0",
+            "--no-op-offload",  # a GPU build still runs large-batch matmuls on the GPU with -ngl 0
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.time() + 120
+        while True:
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/health")
+                break
+            except (urllib.error.URLError, ConnectionError):
+                assert proc.poll() is None and time.time() < deadline, "upstream llama-server did not start"
+                time.sleep(0.2)
+        yield port
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
 
 
 class TestDecisionType:
@@ -347,20 +349,25 @@ class TestSynthetic:
 
 
 class TestModels:
+    @needs_upstream
     def test_matches_reference(self, decision):
-        ref = REFERENCE[decision.type]
+        with _upstream(MODELS_DIR / MODEL_FILES[decision.type], decision.ctx.n_ubatch) as port:
+            status, theirs = _post(port, "/v1/systemone", README_REQUEST)
+        assert status == 200
+        ref = theirs["answers"]
         res = decision.answer(README_REQUEST)
         a = res["answers"]
-        assert res["usage"] == {"input_tokens": ref["input_tokens"], "output_tokens": 0}
+        assert res["usage"] == theirs["usage"]
         assert a["route"]["choice"] == "billing"
         assert list(a["route"]["probabilities"]) == ["technical", "billing", "shipping"]  # request order
-        for k, p in ref["route"].items():
+        for k, p in ref["route"]["probabilities"].items():
             assert a["route"]["probabilities"][k] == pytest.approx(p, abs=TOL)
-        assert a["angry"] == {"type": "noul", "noul": pytest.approx(ref["angry"], abs=TOL)}
-        for k, p in ref["urgency"].items():
+        assert a["angry"] == {"type": "noul", "noul": pytest.approx(ref["angry"]["noul"], abs=TOL)}
+        urgency = ref["urgency"]["probabilities"]
+        for k, p in urgency.items():
             assert a["urgency"]["probabilities"][k] == pytest.approx(p, abs=TOL)
         assert a["urgency"]["legend"] == {"0": "can wait", "1": "this week", "2": "today", "3": "right now"}
-        expected_score = sum(int(k) * p for k, p in ref["urgency"].items())
+        expected_score = sum(int(k) * p for k, p in urgency.items())
         assert a["urgency"]["score"] == pytest.approx(expected_score, abs=4 * TOL)
 
     def test_json_state_and_special_token_text(self, decision):
@@ -466,9 +473,10 @@ def test_server_systemone(kind, laya):
     try:
         status, body = _post(port, "/v1/systemone", README_REQUEST)
         assert status == 200
-        assert body["usage"] == laya.answer(README_REQUEST)["usage"]
+        mine = laya.answer(README_REQUEST)
+        assert body["usage"] == mine["usage"]
         assert body["answers"]["route"]["choice"] == "billing"
-        assert body["answers"]["angry"]["noul"] == pytest.approx(UPSTREAM["angry"], abs=TOL)
+        assert body["answers"]["angry"]["noul"] == pytest.approx(mine["answers"]["angry"]["noul"], abs=TOL)
 
         status, body = _post(port, "/v1/systemone", {"state": "s"})
         assert status == 400
@@ -491,8 +499,6 @@ def test_server_systemone_not_a_decision_model(kind, model_path):
 
 
 # -- parity with a live upstream llama-server ------------------------------------
-
-UPSTREAM_SERVER = os.environ.get("CYLLAMA_UPSTREAM_SERVER")
 
 PARITY_REQUESTS = [
     README_REQUEST,
@@ -582,44 +588,12 @@ def _assert_close(mine, theirs, path=""):
         assert mine == theirs, path
 
 
-@pytest.mark.skipif(not UPSTREAM_SERVER, reason="CYLLAMA_UPSTREAM_SERVER not set")
+@needs_upstream
 @pytest.mark.parametrize("dtype", ALL_TYPES + list(SYNTHETIC_TYPES))
 def test_parity_with_upstream_server(dtype, synthetic_file):
     model_file = str(synthetic_file(dtype) if dtype in SYNTHETIC_TYPES else MODELS_DIR / MODEL_FILES[dtype])
     mine = DecisionModel(model_file, n_ctx=4096, n_gpu_layers=0)
-    port = _free_port()
-    proc = subprocess.Popen(
-        [
-            UPSTREAM_SERVER,
-            "-m",
-            model_file,
-            "--port",
-            str(port),
-            "--host",
-            "127.0.0.1",
-            "-c",
-            "4096",
-            "-b",
-            "4096",
-            "-ub",  # the ubatch split changes the results by more than float rounding
-            str(mine.ctx.n_ubatch),
-            "-np",
-            "1",
-            "-ngl",
-            "0",
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    try:
-        deadline = time.time() + 120
-        while True:
-            try:
-                urllib.request.urlopen(f"http://127.0.0.1:{port}/health")
-                break
-            except (urllib.error.URLError, ConnectionError):
-                assert proc.poll() is None and time.time() < deadline, "upstream llama-server did not start"
-                time.sleep(0.2)
+    with _upstream(model_file, mine.ctx.n_ubatch) as port:
         # CPU on both sides, so the results agree to float rounding. Both reuse the KV
         # prefix of the last prompt, so the requests go in the same order to both
         for i, req in enumerate(PARITY_REQUESTS):
@@ -630,6 +604,3 @@ def test_parity_with_upstream_server(dtype, synthetic_file):
             res = mine.answer(req)
             _assert_close(res["answers"], theirs["answers"])
             assert res["usage"] == theirs["usage"]
-    finally:
-        proc.terminate()
-        proc.wait(timeout=10)
