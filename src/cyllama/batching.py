@@ -21,7 +21,7 @@ Example:
     >>>     print(f"{prompt} -> {response}")
 """
 
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 from dataclasses import dataclass
 import time
 
@@ -287,10 +287,10 @@ class BatchGenerator:
         # Bytes, decoded once at the end: a multi-byte character can span tokens.
         responses = [b""] * len(prompts)
         n_generated = [0] * len(prompts)
-        next_token = {}
-        out_idx = {}  # seq_id -> batch index of its output in the batch being filled
+        next_token: Dict[int, int] = {}
+        out_idx: Dict[int, int] = {}  # seq_id -> batch index of its output in the batch being filled
 
-        def flush():
+        def flush() -> None:
             # Decode the batch and sample every sequence that requested an output in it.
             if batch.n_tokens == 0:
                 return
@@ -300,7 +300,7 @@ class BatchGenerator:
             out_idx.clear()
             batch.clear()
 
-        def add(token, pos, seq_id, output):
+        def add(token: int, pos: int, seq_id: int, output: bool) -> None:
             # The batch holds at most n_batch tokens, which llama_decode requires.
             if batch.n_tokens >= self.batch_size:
                 flush()

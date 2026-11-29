@@ -46,7 +46,7 @@ Attach an MCP server and connect immediately (fail-fast on a bad config or unrea
 
 - **stdio transport**: set `command` (required), and optionally `args`, `env`, `cwd`.
 
-- **HTTP transport**: set `url` (required), and optionally `headers`. The client speaks [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#streamable-http): it accepts JSON or SSE replies, keeps the server's `Mcp-Session-Id`, and ends the session with `DELETE` on disconnect. It does not open the optional GET stream or resume a broken SSE stream. Plain `http://` to a non-loopback host logs a warning.
+- **HTTP transport**: set `url` (required), and optionally `headers`. The client speaks [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#streamable-http): it accepts JSON or SSE replies, keeps the server's `Mcp-Session-Id`, and ends the session with `DELETE` on disconnect. When the server ends the session (HTTP 404), the client re-initializes and retries the request once. It does not open the optional GET stream or resume a broken SSE stream. Plain `http://` to a non-loopback host logs a warning.
 
 - Transport is inferred from which kwargs are present; pass `transport=McpTransportType.STDIO|HTTP` explicitly to disambiguate.
 

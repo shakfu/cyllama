@@ -311,3 +311,87 @@ def test_jsonrpc_rpc_error_sets_code():
     assert response.error.code == ErrorCode.INVALID_PARAMS == -32602
     assert response.error.message == "sessionId is required"
     assert response.error.data == {"field": "sessionId"}
+
+
+class _RotatingSessionHandler(http.server.BaseHTTPRequestHandler):
+    """Fake server that issues a new session id per initialize and 404s ids in ``server.expired``."""
+
+    def do_DELETE(self):
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _reply(self, msg_id, result, headers=()):
+        body = json.dumps({"jsonrpc": "2.0", "id": msg_id, "result": result}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        for k, v in headers:
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        msg = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+        sid = self.headers.get("Mcp-Session-Id")
+        self.server.log.append((msg.get("method"), sid))
+        if "method" not in msg or "id" not in msg:
+            self.send_response(202)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif sid in self.server.expired:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif msg["method"] == "initialize":
+            self.server.n_sessions += 1
+            result = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "fake"}}
+            self._reply(msg["id"], result, [("Mcp-Session-Id", f"sess-{self.server.n_sessions}")])
+        elif msg["method"] == "tools/list":
+            self._reply(msg["id"], {"tools": [{"name": "echo"}]})
+        elif msg["method"] == "resources/list":
+            self._reply(msg["id"], {"resources": []})
+        else:
+            self._reply(msg["id"], {"content": [{"type": "text", "text": "ok"}]})
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def rotating_server():
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RotatingSessionHandler)
+    srv.log, srv.expired, srv.n_sessions = [], set(), 0
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    config = McpServerConfig(name="r", transport=McpTransportType.HTTP, url=f"http://127.0.0.1:{srv.server_address[1]}")
+    yield srv, config
+    srv.shutdown()
+    srv.server_close()
+
+
+def test_client_reinitializes_after_session_expiry(rotating_server):
+    # the spec requires a new session on 404; the client raised and every later call failed
+    srv, config = rotating_server
+    client = McpClient([config])
+    client.connect_all()
+    srv.expired.add("sess-1")
+    srv.log.clear()
+    assert client.call_tool("r/echo", {}) == "ok"
+    assert srv.log == [
+        ("tools/call", "sess-1"),
+        ("initialize", None),
+        ("notifications/initialized", "sess-2"),
+        ("tools/call", "sess-2"),
+    ]
+    client.disconnect_all()
+
+
+def test_client_retries_only_once(rotating_server):
+    srv, config = rotating_server
+    client = McpClient([config])
+    client.connect_all()
+    srv.expired.update({"sess-1", "sess-2"})
+    with pytest.raises(_mcp.McpSessionExpired):
+        client.call_tool("r/echo", {})
+    assert [m for m, _ in srv.log].count("tools/call") == 2
+    client.disconnect_all()

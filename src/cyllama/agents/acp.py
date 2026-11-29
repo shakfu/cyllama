@@ -762,7 +762,7 @@ class ACPAgent:
         """Handle session/prompt request."""
         session_id = params.get("sessionId")
         with self._state_lock:
-            if self._queued_prompts.get(session_id):
+            if isinstance(session_id, str) and self._queued_prompts.get(session_id):
                 self._queued_prompts[session_id] -= 1
                 if self._cancelled_queued.get(session_id):
                     self._cancelled_queued[session_id] -= 1

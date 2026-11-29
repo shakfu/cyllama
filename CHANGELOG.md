@@ -108,6 +108,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 - **MCP.**
   - The HTTP transport speaks Streamable HTTP (spec 2025-06-18). It sends `Accept`, reads SSE replies, keeps `Mcp-Session-Id` and deletes the session on disconnect. An SSE reply failed as invalid JSON, and session-based servers rejected every request after initialize.
+  - When an HTTP server ends the session (404), the client re-initializes and retries the request once, as the spec requires. It raised, and every later call failed until the caller reconnected.
   - `initialize` negotiates the protocol version; it always sent 2024-11-05, with a stale `clientInfo.version` of 0.1.10.
   - stdio skips non-JSON stdout lines, which raised out of `send_request`. It also answers `ping` while idle. Its queue is bounded at 64 messages.
   - Plain `http://` to a non-loopback host logs a warning.

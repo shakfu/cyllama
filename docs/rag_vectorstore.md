@@ -453,7 +453,7 @@ db = pgserver.get_server("/tmp/pgdata")
 store = PgVectorStore(dimension=384, dsn=db.get_uri())
 ```
 
-Sqlite-specific features (quantization, FTS5 `HybridStore`, raw `store.conn` access) stay on `SqliteVectorStore` and aren't part of the contract. Backends without a natural dedup mechanism may return `False` / `None` from `is_source_indexed` / `get_source_by_label` — the RAG layer treats that as "always re-index" and still behaves correctly, just less efficiently on repeated `add_documents` calls.
+Sqlite-specific features (quantization, FTS5 `HybridStore`, raw `store.conn` access) stay on `SqliteVectorStore` and aren't part of the contract. Backends without a natural dedup mechanism may return `False` / `None` from `is_source_indexed` / `get_source_by_label` — the RAG layer treats that as "always re-index" and still behaves correctly, just less efficiently on repeated `add_documents` calls. The Chroma and Qdrant adapters record sources in chunk metadata, so a file that yields no chunks is re-indexed on every run.
 
 ## Performance Characteristics
 

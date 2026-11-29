@@ -159,12 +159,14 @@ def resample_audio(samples: Sequence[float], orig_sr: int, target_sr: int = 1600
     Accepts any float sequence (a numpy array included) and always returns a
     stdlib ``array('f')``. See ``whisper_cpp.resample_linear``.
     """
+    out: "array[float]"
     try:
-        return wh.resample_linear(samples, orig_sr, target_sr)
+        out = wh.resample_linear(samples, orig_sr, target_sr)
     except (TypeError, ValueError, BufferError):
         if isinstance(samples, array) and samples.typecode == "f":
             raise  # a real argument error, not a buffer-format mismatch
-        return wh.resample_linear(array("f", samples), orig_sr, target_sr)
+        out = wh.resample_linear(array("f", samples), orig_sr, target_sr)
+    return out
 
 
 def escape_string_json(text: str) -> str:

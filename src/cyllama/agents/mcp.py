@@ -485,6 +485,10 @@ class McpStdioConnection(McpConnectionProtocol):
             raise RuntimeError(f"MCP server '{self._config.name}' connection lost: {e}") from e
 
 
+class McpSessionExpired(RuntimeError):
+    """The HTTP server answered 404 for our session id: the session ended and must be re-initialized."""
+
+
 class McpHttpConnection(McpConnectionProtocol):
     """
     MCP connection over Streamable HTTP (MCP spec 2025-06-18, basic/transports).
@@ -548,7 +552,7 @@ class McpHttpConnection(McpConnectionProtocol):
         except urllib.error.HTTPError as e:
             if e.code == 404 and self._session_id:
                 self._session_id = None
-                raise RuntimeError(f"MCP server '{self._config.name}' ended the session (HTTP 404); reconnect") from e
+                raise McpSessionExpired(f"MCP server '{self._config.name}' ended the session (HTTP 404)") from e
             raise RuntimeError(f"MCP HTTP error: {e}") from e
         except urllib.error.URLError as e:
             raise RuntimeError(f"MCP HTTP error: {e}") from e
@@ -733,12 +737,22 @@ class McpClient:
         except Exception as e:
             logger.error("Error disconnecting from '%s': %s", name, e)
 
-    def _list_all(self, conn: McpConnection, method: str, key: str) -> List[Dict[str, Any]]:
+    def _send(self, name: str, conn: McpConnection, method: str, params: Optional[Dict[str, Any]] = None) -> Any:
+        """Send a request; on an expired HTTP session, re-initialize and retry once, as the spec requires."""
+        try:
+            return conn.send_request(method, params)
+        except McpSessionExpired:
+            # A 404 means the server did not process the request, so a retry is safe.
+            logger.info("MCP server '%s' ended the session; re-initializing", name)
+            self._initialize_connection(name, conn)
+            return conn.send_request(method, params)
+
+    def _list_all(self, name: str, conn: McpConnection, method: str, key: str) -> List[Dict[str, Any]]:
         """Every item of a paginated ``*/list`` result, following ``nextCursor``."""
         items: List[Dict[str, Any]] = []
         cursor = None
         for _ in range(MAX_LIST_PAGES):
-            result = conn.send_request(method, {"cursor": cursor} if cursor else None) or {}
+            result = self._send(name, conn, method, {"cursor": cursor} if cursor else None) or {}
             items.extend(result.get(key, []))
             cursor = result.get("nextCursor")
             if not cursor:
@@ -771,7 +785,7 @@ class McpClient:
     def _discover_tools(self, name: str, conn: McpConnection) -> None:
         """Discover tools from an MCP server."""
         try:
-            tools = self._list_all(conn, "tools/list", "tools")
+            tools = self._list_all(name, conn, "tools/list", "tools")
 
             for tool_def in tools:
                 tool = McpTool(
@@ -792,7 +806,7 @@ class McpClient:
     def _discover_resources(self, name: str, conn: McpConnection) -> None:
         """Discover resources from an MCP server."""
         try:
-            resources = self._list_all(conn, "resources/list", "resources")
+            resources = self._list_all(name, conn, "resources/list", "resources")
 
             for res_def in resources:
                 resource = McpResource(
@@ -848,7 +862,7 @@ class McpClient:
 
         conn = self._connections[server_name]
 
-        result = conn.send_request("tools/call", {"name": tool_name, "arguments": arguments})
+        result = self._send(server_name, conn, "tools/call", {"name": tool_name, "arguments": arguments})
         if not isinstance(result, dict):
             return None
 
@@ -886,7 +900,7 @@ class McpClient:
         if not conn:
             raise ValueError(f"MCP server '{resource.server_name}' not connected")
 
-        result = conn.send_request("resources/read", {"uri": uri})
+        result = self._send(resource.server_name, conn, "resources/read", {"uri": uri})
         contents = result.get("contents", [])
 
         if not contents:
