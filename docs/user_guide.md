@@ -430,8 +430,8 @@ Use with LangChain chains and agents:
 ```python
 from cyllama.integrations import CyllamaLLM
 
-# Note: Requires langchain to be installed
-# pip install langchain
+# Note: Requires langchain-core to be installed
+# pip install langchain-core
 
 llm = CyllamaLLM(
     model_path="models/llama.gguf",
@@ -439,26 +439,24 @@ llm = CyllamaLLM(
     max_tokens=500
 )
 
-# Use in chains
-from langchain.prompts import PromptTemplate
-from langchain.chains import LLMChain
+# Use in chains (LCEL)
+from langchain_core.prompts import PromptTemplate
 
 prompt = PromptTemplate.from_template(
     "Tell me about {topic} in {style} style"
 )
 
-chain = LLMChain(llm=llm, prompt=prompt)
+chain = prompt | llm
 
-result = chain.run(topic="AI", style="simple")
+result = chain.invoke({"topic": "AI", "style": "simple"})
 print(result)
 
-# Streaming with callbacks
-from langchain.callbacks.streaming_stdout import StreamingStdOutCallbackHandler
+# Streaming with callbacks: each token is sent to on_llm_new_token
+from langchain_core.callbacks import StreamingStdOutCallbackHandler
 
 llm_streaming = CyllamaLLM(
     model_path="models/llama.gguf",
     temperature=0.7,
-    streaming=True,
     callbacks=[StreamingStdOutCallbackHandler()]
 )
 ```
@@ -552,16 +550,13 @@ Understanding how generation works helps you optimize performance.
 
 - **Decode**: Generate output tokens one-by-one (autoregressive, slower)
 
-| Phase   | Speed      | Notes                          |
-|---------|------------|--------------------------------|
-| Prefill | ~65k tok/s | Parallel batch processing      |
-| Decode  | ~40 tok/s  | Sequential, autoregressive     |
+Prefill throughput is higher than decode throughput. Rates depend on model and hardware.
 
 ### Performance Implications
 
 - **Time to First Token (TTFT)**: Dominated by prefill time. Longer prompts = longer TTFT.
 
-- **Generation Speed**: Limited by decode speed, regardless of hardware.
+- **Generation Speed**: Limited by decode speed.
 
 - **Optimization Strategies**: KV caching, speculative decoding, and batching help mitigate the bottleneck.
 

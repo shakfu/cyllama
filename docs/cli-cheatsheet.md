@@ -152,11 +152,11 @@ cyllama rag -m models/llama.gguf -e models/bge-small.gguf \
     -f docs/corpus.txt --db ./rag.db --rebuild
 ```
 
-The DB records the embedding model fingerprint (basename + file size), chunk size, and chunk overlap when it's first created. Reopening with a different embedding model, vector metric, or chunking config raises a clear error rather than silently producing wrong rankings — pass `--rebuild` to recreate the index against the new config.
+The DB records the embedding model fingerprint (basename + file size), chunk size, and chunk overlap when it's first created. Reopening with a different embedding model, vector metric, or chunking config raises a clear error rather than silently producing wrong rankings -- pass `--rebuild` to recreate the index against the new config.
 
 ### Corpus deduplication (automatic)
 
-Each indexed file is hashed (md5 of its raw bytes) and the hash is recorded in the DB's `embeddings_sources` table. Re-running with the same `-f` files is a no-op on the indexing side — the files are silently skipped and the user goes straight to query mode. The status line surfaces the skip count:
+Each indexed file is hashed (md5 of its raw bytes) and the hash is recorded in the DB's `embeddings_sources` table. Re-running with the same `-f` files is a no-op on the indexing side -- the files are silently skipped and the user goes straight to query mode. The status line surfaces the skip count:
 
 ```bash
 $ cyllama rag -m ... -e ... -f corpus.txt --db ./rag.db
@@ -169,7 +169,7 @@ $ cyllama rag -m ... -e ... -f corpus.txt -f new.txt --db ./rag.db
 3 new chunks appended to ./rag.db (128 existing, 131 total) (1 unchanged)
 ```
 
-Editing a file in place (same basename, different content) is detected as a hash mismatch and refused with a clear error message — rename the file (treat it as a new source) or use `--rebuild` to recreate the whole index from the new content. This prevents the index from silently ending up with two versions of the same logical source.
+Editing a file in place (same basename, different content) is detected as a hash mismatch and refused with a clear error message -- rename the file (treat it as a new source) or use `--rebuild` to recreate the whole index from the new content. This prevents the index from silently ending up with two versions of the same logical source.
 
 `add_texts` (the directory-loading path used by `-d`) deduplicates the same way, using a `text:<hash-prefix>` synthetic label since text strings don't have a meaningful name.
 
@@ -242,13 +242,17 @@ cyllama transcribe -m models/ggml-base.en.bin -f audio.wav -osrt -o output
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `-f, --file` | string | | Input audio file (repeatable) |
-| `-o, --output` | string | | Output file path (repeatable) |
+| `-o, -of, --output, --output-file` | string | | Output file path (repeatable) |
 | `-m, --model` | string | models/ggml-base.en.bin | Path to whisper model |
-| `-t, --threads` | int | 1 | Number of threads |
+| `-t, --threads` | int | physical cores | Number of threads |
 | `-p, --processors` | int | 1 | Number of processors |
 | `-l, --language` | string | en | Language code (or `auto`) |
 | `-tr, --translate` | flag | | Translate to English |
 | `-dl, --detect-language` | flag | | Detect language |
+| `--prompt` | string | | Initial prompt |
+| `--suppress-regex` | string | | Regular expression of tokens to suppress |
+| `-tdrz, --tinydiarize` | flag | | Speaker-turn detection (needs a tdrz model) |
+| `-debug, --debug-mode` | flag | | Enable debug mode |
 
 **Timing**:
 
@@ -259,6 +263,8 @@ cyllama transcribe -m models/ggml-base.en.bin -f audio.wav -osrt -o output
 | `-d, --duration` | int | 0 | Duration in milliseconds |
 | `-mc, --max-context` | int | -1 | Maximum context |
 | `-ml, --max-len` | int | 0 | Maximum segment length |
+| `-sow, --split-on-word` | flag | | Split on word rather than on token |
+| `-ac, --audio-ctx` | int | 0 | Audio context size, 0 = all |
 
 **Sampling**:
 
@@ -271,6 +277,9 @@ cyllama transcribe -m models/ggml-base.en.bin -f audio.wav -osrt -o output
 | `-lpt, --logprob-thold` | float | -1.00 | Log probability threshold |
 | `-tp, --temperature` | float | 0.0 | Temperature |
 | `-tpi, --temperature-inc` | float | 0.2 | Temperature increment |
+| `-nf, --no-fallback` | flag | | No temperature fallback |
+| `-nth, --no-speech-thold` | float | 0.6 | No-speech threshold |
+| `-sns, --suppress-nst` | flag | | Suppress non-speech tokens |
 
 **Output formats** (flags, all off by default):
 
@@ -279,7 +288,7 @@ cyllama transcribe -m models/ggml-base.en.bin -f audio.wav -osrt -o output
 | `-otxt, --output-txt` | Plain text |
 | `-ovtt, --output-vtt` | WebVTT |
 | `-osrt, --output-srt` | SRT subtitles |
-| `-owts, --output-wts` | Word timestamps |
+| `-owts, --output-words, --output-wts` | Word timestamps |
 | `-ocsv, --output-csv` | CSV |
 | `-oj, --output-json` | JSON |
 | `-ojf, --output-json-full` | Full JSON |
@@ -351,7 +360,7 @@ Stable Diffusion image and video generation.
 
 - `controlnet` -- ControlNet guided generation
 
-- `video` -- Video generation (Wan, CogVideoX)
+- `video` -- Video generation (Wan, LTX-2, HunyuanVideo, LingBot-Video, MiniMax-H3)
 
 - `upscale` -- ESRGAN upscaling
 

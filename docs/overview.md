@@ -2,7 +2,7 @@
 
 [cyllama](https://github.com/shakfu/cyllama) is a zero-dependency Python library for local LLM inference which uses cython to wrap the following high-performance inference engines:
 
-- llama.cpp: text-to-text, text-to-speech and multimodel
+- llama.cpp: text-to-text, text-to-speech and multimodal
 
 - whisper.cpp: automatic speech recognition
 
@@ -16,9 +16,9 @@
 
 - **Streaming** - Token-by-token output with callbacks
 
-- **Batch processing** - Process multiple prompts 3-10x faster
+- **Batch processing** - Process multiple prompts in one batch
 
-- **GPU acceleration** - Metal (macOS), CUDA (NVIDIA), ROCm (AMD), Vulkan (cross-platform) backends
+- **GPU acceleration** - Metal (macOS), CUDA (NVIDIA), ROCm (AMD), Vulkan (cross-platform), SYCL (Intel), OpenCL backends
 
 - **Memory tools** - Estimate GPU layers and VRAM usage
 
@@ -28,13 +28,13 @@
 
 - **ReActAgent** - Reasoning + Acting with tool calling
 
-- **ConstrainedAgent** - Grammar-enforced tool calls (100% valid output)
+- **ConstrainedAgent** - Grammar-constrained JSON tool calls
 
 - **ContractAgent** - Pre/post conditions on tools (C++26-inspired contracts)
 
 ## Additional Capabilities
 
-- **Speculative decoding** - 2-3x speedup with draft models
+- **Speculative decoding** - draft/verify with a draft model (`tests/examples/speculative_example.py`)
 
 - **GGUF utilities** - Read/write model metadata
 
@@ -62,7 +62,7 @@ Cyllama is structured as a layered stack. At the bottom, three C/C++ inference e
 | **Frameworks** | `agents/`, `rag/`, `integrations/`, `llama/server/` | ReAct/Constrained/Contract agents, RAG pipeline, OpenAI/LangChain compatibility, HTTP servers |
 | **Cython Bindings** | `llama_cpp.pyx`, `whisper_cpp.pyx`, `stable_diffusion.pyx`, `mtmd.pxi` | Direct C++ bindings with `.pxd` declarations; includes speculative decoding and TTS extensions |
 | **C/C++ Engines** | llama.cpp, whisper.cpp, stable-diffusion.cpp | Core inference: text generation, speech recognition, image generation |
-| **Hardware Backends** | Metal, CUDA, Vulkan, CPU | GPU/CPU acceleration selected at build time |
+| **Hardware Backends** | Metal, CUDA, ROCm (HIP), Vulkan, SYCL, OpenCL, CPU | GPU/CPU acceleration selected at build time |
 
 ### Data Flow
 

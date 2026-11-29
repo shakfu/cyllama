@@ -28,6 +28,8 @@ class LlamaCLI:
         self.vocab: Optional[cy.LlamaVocab] = None
         self.is_interacting = False
         self.need_insert_eot = False
+        # Tokens in sequence 0 of the context; interactive turns append to it.
+        self.history: List[int] = []
 
         # Performance tracking
         self.t_main_start = 0
@@ -499,8 +501,9 @@ class LlamaCLI:
         assert ctx is not None
 
         # Check if prompt is too long
-        if len(prompt_tokens) > ctx.n_ctx - 4:
-            print(f"prompt is too long ({len(prompt_tokens)} tokens, max {ctx.n_ctx - 4})")
+        n_total = len(self.history) + len(prompt_tokens)
+        if n_total > ctx.n_ctx - 4:
+            print(f"prompt is too long ({n_total} tokens, max {ctx.n_ctx - 4})")
             sys.exit(1)
 
         vocab = self.vocab
@@ -509,16 +512,19 @@ class LlamaCLI:
         # Start timing
         self.t_main_start = cy.ggml_time_us()
 
-        # Process prompt
+        # Process prompt after the tokens of earlier turns; restarting at
+        # position 0 on an occupied sequence makes llama_decode reject the batch.
+        start = len(self.history)
+        self.history.extend(prompt_tokens)
         try:
-            decode_prompt(ctx, prompt_tokens)
+            decode_prompt(ctx, self.history, start)
         except ValueError as e:
             print(f"error: {e}")
             sys.exit(1)
 
         # Generate tokens
         n_remain = args.n_predict if args.n_predict > 0 else 1000  # Default limit
-        n_pos = len(prompt_tokens)
+        n_pos = len(self.history)
 
         if args.verbose_prompt:
             print(f"prompt: '{vocab.detokenize(prompt_tokens)}'")
@@ -539,7 +545,7 @@ class LlamaCLI:
         response = ""
         decoder = TokenDecoder(vocab)
         try:
-            for new_token_id in sample_tokens(ctx, sampler, vocab, n_pos, n_remain):
+            for new_token_id in sample_tokens(ctx, sampler, vocab, n_pos, n_remain, decoded=self.history):
                 piece = decoder.decode(new_token_id)
                 response += piece
                 print(piece, end="", flush=True)
@@ -556,7 +562,7 @@ class LlamaCLI:
 
         return response
 
-    def _interactive_mode(self, args: argparse.Namespace) -> None:
+    def _interactive_mode(self, args: argparse.Namespace, prompt_tokens: Optional[List[int]] = None) -> None:
         """Run in interactive mode."""
         print("== Running in interactive mode. ==")
         print(" - Press Ctrl+C to interject at any time.")
@@ -567,6 +573,12 @@ class LlamaCLI:
 
         self.interactive = True
         self.is_interacting = args.interactive_first
+
+        # -i without --interactive-first answers the prompt before reading input.
+        if not self.is_interacting:
+            if prompt_tokens:
+                self._generate_text(args, prompt_tokens)
+            self.is_interacting = True
 
         while True:
             if self.is_interacting:
@@ -605,11 +617,11 @@ class LlamaCLI:
 
                 # Tokenize and generate
                 assert self.vocab is not None
-                input_tokens = self.vocab.tokenize(user_input, add_special=False, parse_special=True)
+                # BOS only when the context is empty, as for a non-interactive prompt
+                input_tokens = self.vocab.tokenize(user_input, add_special=not self.history, parse_special=True)
                 if input_tokens:
                     self._generate_text(args, input_tokens)
-
-                self.is_interacting = False
+                # Back to the user after each reply; leaving this False spun the loop forever.
 
     def run(self) -> int:
         """Main entry point."""
@@ -638,7 +650,7 @@ class LlamaCLI:
 
         # Run in interactive mode or generate text
         if args.interactive or args.interactive_first:
-            self._interactive_mode(args)
+            self._interactive_mode(args, prompt_tokens)
         else:
             self._generate_text(args, prompt_tokens)
 

@@ -9,8 +9,11 @@ import datetime
 
 
 def getenv(key: str, default: bool = False) -> bool:
-    """convert '0','1' env values to bool {True, False}"""
-    return bool(int(os.getenv(key, default)))
+    """convert '0'/'1' or 'true'/'false' env values to bool"""
+    value = os.getenv(key)
+    if value is None:
+        return default
+    return value.strip().lower() in ("1", "true", "yes", "on")
 
 
 # ----------------------------------------------------------------------------

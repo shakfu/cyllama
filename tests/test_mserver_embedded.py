@@ -14,6 +14,7 @@ from cyllama.llama.server.python import (
     ServerConfig,
     PythonServer,
     ServerSlot,
+    RequestError,
     ChatMessage,
     ChatRequest,
     ChatResponse,
@@ -246,9 +247,9 @@ class TestServerSlot:
         with patch("cyllama.llama.server.python.LlamaContext"), patch("cyllama.llama.server.python.build_sampler"):
             slot = ServerSlot(0, mock_model, config)
 
-            result = slot.process_and_generate("Very long prompt")
-
-            assert result == ""  # Should return empty string for too long prompt
+            # 400 as llama-server; an empty 200 hid the cause
+            with pytest.raises(RequestError, match="exceeds the available context size"):
+                slot.process_and_generate("Very long prompt")
 
     def test_process_and_generate_error(self, mock_model):
         """Test handling of generation errors."""
@@ -260,6 +261,8 @@ class TestServerSlot:
         ):
             mock_context = Mock()
             mock_context.decode.side_effect = Exception("Decode error")
+            mock_context.n_ctx = 512
+            mock_context.n_batch = 512
             MockContext.return_value = mock_context
 
             mock_vocab = mock_model.get_vocab()
@@ -267,9 +270,9 @@ class TestServerSlot:
 
             slot = ServerSlot(0, mock_model, config)
 
-            result = slot.process_and_generate("Hello world")
-
-            assert result == ""  # Should return empty string on error
+            # Propagates, so the handler answers 500; it used to return "" and the client got an empty 200
+            with pytest.raises(Exception, match="Decode error"):
+                slot.process_and_generate("Hello world")
 
 
 class TestResourceConfig:

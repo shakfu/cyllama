@@ -36,7 +36,7 @@ llm.close()  # disconnects all MCP servers best-effort
 
 ## API
 
-All methods live on `LLM`. `McpTool`, `McpResource`, `McpServerConfig`, and `McpTransportType` are re-exported from `cyllama.agents.mcp`.
+All methods live on `LLM`. `McpTool`, `McpResource`, `McpServerConfig`, and `McpTransportType` are defined in `cyllama.agents.mcp`.
 
 ### `add_mcp_server(name, *, command=…, args=…, url=…, headers=…, …)`
 

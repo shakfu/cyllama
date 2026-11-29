@@ -87,6 +87,7 @@ export GGML_VULKAN=1
 make build
 
 # Disable Metal on macOS
+make reset
 export GGML_METAL=0
 make build
 
@@ -103,7 +104,7 @@ export GGML_CUDA=1
 export GGML_VULKAN=1
 python3 scripts/manage.py build --llama-cpp
 
-# Or combine with command-line flags (flags override env vars)
+# Or combine with command-line flags (flags add to env vars)
 export GGML_METAL=1
 python3 scripts/manage.py build --llama-cpp --cuda  # Enables both Metal and CUDA
 ```
@@ -287,14 +288,17 @@ export GGML_CUDA=1 GGML_VULKAN=1
 make build
 ```
 
-At runtime, llama.cpp will automatically select the best available backend, or you can specify one explicitly via the model configuration.
+At runtime, llama.cpp offloads layers to the available GPU devices. Select the primary device with `main_gpu` (see `GenerationConfig`).
 
 ## Checking Your Build
 
 After building, you can verify which backends were compiled:
 
 ```bash
-# Show current backend configuration
+# Show the backends the installed extension was built with
+cyllama info
+
+# Show the GGML_* values the Makefile will pass to the next build
 make show-backends
 
 # Check compiled libraries
@@ -408,21 +412,6 @@ make build-cuda-dynamic   # dynamic
 
 The `build-*` targets depend on `reset`, which deletes `build/`, `.venv`, and the `bin/`, `lib/` and `include/` directories under `thirdparty/`. Switching backends needs no manual cleanup.
 
-## Performance Comparison
-
-Approximate relative performance (inference speed):
-
-| Backend | Relative Speed | Notes |
-|---------|----------------|-------|
-| CPU only | 1x (baseline) | Good for small models |
-| Metal (M1/M2/M3) | 5-15x | Best on Apple Silicon |
-| CUDA (RTX 4090) | 10-30x | Best on NVIDIA GPUs |
-| Vulkan | 5-20x | Good cross-platform option |
-| SYCL (Arc A770) | 3-8x | Intel GPUs |
-| HIP/ROCm | 8-25x | AMD GPUs |
-
-*Performance varies greatly based on model size, quantization, and hardware.*
-
 ## Recommended Backends by Platform
 
 | Platform | Recommended Backend | Alternative |
@@ -432,7 +421,7 @@ Approximate relative performance (inference speed):
 | **Linux + AMD GPU** | HIP/ROCm | Vulkan |
 | **Linux + Intel GPU** | SYCL | Vulkan |
 | **Windows + NVIDIA GPU** | CUDA | Vulkan |
-| **Windows + AMD GPU** | Vulkan | HIP/ROCm |
+| **Windows + AMD GPU** | Vulkan | -- |
 
 ## Advanced: Custom CMake Flags
 

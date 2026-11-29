@@ -235,6 +235,12 @@ class TextSplitter:
 
                     # Start new chunk with overlap
                     current_chunk, current_length = self._get_overlap_start(current_chunk, separator)
+                    # Drop overlap that would push the new chunk past chunk_size.
+                    sep_len = self.length_function(separator)
+                    while current_chunk and current_length + sep_len + split_length > self.chunk_size:
+                        dropped = current_chunk.pop(0)
+                        current_length -= self.length_function(dropped) + (sep_len if current_chunk else 0)
+                    separator_length = sep_len if current_chunk else 0
 
             current_chunk.append(split)
             current_length += separator_length + split_length
@@ -348,13 +354,14 @@ class TextSplitter:
 
         Args:
             parts: Text parts to join
-            separator: Separator (not used for joining since separators are kept)
+            separator: Separator, used for joining when keep_separator is False
 
         Returns:
             Joined text
         """
-        # Parts already have separators attached when keep_separator=True
-        text = "".join(parts)
+        # keep_separator=True leaves separators attached to the parts; otherwise
+        # split() removed them, and joining with "" fused words ("a b" -> "ab").
+        text = ("" if self.keep_separator else separator).join(parts)
         if self.strip_whitespace:
             text = text.strip()
         return text

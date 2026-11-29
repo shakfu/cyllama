@@ -179,11 +179,67 @@ def resolve_finish_reason(slot_reason: str, stopped: bool) -> str:
     return "stop" if stopped else slot_reason
 
 
-def sse_chunks(model: str, pieces: Generator[str, None, Optional[str]]) -> Generator[bytes, None, None]:
-    """Encode `pieces` as OpenAI chat.completion.chunk server-sent events, then [DONE]. Closes `pieces`.
+class _Primed:
+    """`gen` run to its first item; iterating yields that item, then the rest, then gen's return value."""
 
+    def __init__(self, gen: Generator[Any, None, Any]):
+        self._gen = gen
+        self._first: List[Any] = []
+        self._done: Optional[StopIteration] = None
+        try:
+            self._first.append(next(gen))
+        except StopIteration as done:
+            self._done = done
+        except BaseException:
+            gen.close()
+            raise
+
+    def __iter__(self) -> "_Primed":
+        return self
+
+    def __next__(self) -> Any:
+        if self._first:
+            return self._first.pop()
+        if self._done is not None:
+            raise StopIteration(self._done.value)
+        return next(self._gen)
+
+    def close(self) -> None:
+        self._gen.close()
+
+
+class _Events:
+    """Iterator of SSE bytes whose close() also closes the primed source, even if never iterated."""
+
+    def __init__(self, events: Generator[bytes, None, None], source: _Primed):
+        self._events, self._source = events, source
+
+    def __iter__(self) -> "_Events":
+        return self
+
+    def __next__(self) -> bytes:
+        return next(self._events)
+
+    def close(self) -> None:
+        try:
+            self._events.close()
+        finally:
+            self._source.close()
+
+
+def sse_chunks(model: str, pieces: Generator[str, None, Optional[str]]) -> _Events:
+    """Encode `pieces` as OpenAI chat.completion.chunk server-sent events, then [DONE]. Closing it closes `pieces`.
+
+    Runs `pieces` to its first item before returning, so an error raised before
+    any text (no free slot, prompt too long) raises here, before the 200 status
+    line is sent; llama-server also answers such errors as a plain response.
     The final chunk's ``finish_reason`` is the value `pieces` returns, or "stop".
     """
+    source = _Primed(pieces)
+    return _Events(_sse_events(model, source), source)
+
+
+def _sse_events(model: str, pieces: _Primed) -> Generator[bytes, None, None]:
     chunk_id = f"chatcmpl-{uuid.uuid4()}"
     created = int(time.time())
 
@@ -250,12 +306,9 @@ def render_chat(model: Optional[LlamaModel], messages: List["ChatMessage"]) -> s
 
 
 def _strip_bos(model: LlamaModel, prompt: str) -> str:
-    vocab = model.get_vocab()
-    if vocab.get_add_bos() and vocab.token_bos() >= 0:
-        bos = vocab.token_to_piece(vocab.token_bos(), special=True)
-        if bos and prompt.startswith(bos):
-            return prompt[len(bos) :]
-    return prompt
+    from ...api import _strip_leading_bos
+
+    return _strip_leading_bos(model, prompt)
 
 
 class RequestError(ValueError):
@@ -319,8 +372,8 @@ def parse_chat_request(data: Any, config: ServerConfig) -> "ChatRequest":
     max_tokens = data.get("max_tokens", data.get("max_completion_tokens"))
     if max_tokens is not None and (isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1):
         raise RequestError("max_tokens must be a positive integer")
-    if max_tokens is not None:
-        max_tokens = min(max_tokens, config.n_ctx)
+    # Omitted: generate until end of generation or a full context, as llama-server (n_predict -1) and OpenAI do.
+    max_tokens = config.n_ctx if max_tokens is None else min(max_tokens, config.n_ctx)
 
     stop = data.get("stop")
     if isinstance(stop, str):
@@ -442,14 +495,14 @@ class ServerSlot:
         """
         from ...api import GenerationConfig
 
-        config = GenerationConfig(
-            temperature=temperature, min_p=min_p, top_k=0, top_p=top_p, seed=seed if seed is not None else 1337
-        )
+        # No seed: GenerationConfig's LLAMA_DEFAULT_SEED, a random seed per request, as llama-server.
+        config = GenerationConfig(temperature=temperature, min_p=min_p, top_k=0, top_p=top_p)
+        if seed is not None:
+            config.seed = seed
         self.sampler = build_sampler(self.model.get_vocab(), config, self.config.n_ctx)
 
     def reset(self) -> None:
         """Reset the slot for a new request."""
-        self.is_processing = False
         self.task_id = None
         self.generated_tokens.clear()
         self.response_text = ""
@@ -458,21 +511,23 @@ class ServerSlot:
         # llama_decode rejects while the previous request's KV entries remain.
         self.context.n_tokens = 0
         self.context.kv_cache_clear()
+        # Last: once False, another request thread may claim the slot and decode.
+        self.is_processing = False
 
     def process_and_generate(self, prompt: str, max_tokens: int = 100, request: Optional["ChatRequest"] = None) -> str:
         """Process prompt and generate response using the slot's context."""
-        try:
-            response_text = "".join(self.stream(prompt, max_tokens, request))
-        except Exception as e:
-            logging.error(f"Error in process_and_generate: {e}")
-            return ""
+        # Stop sampling at a stop string; the default max_tokens is the whole context.
+        with closing(self.stream(prompt, max_tokens, request)) as pieces:
+            response_text = "".join(stop_at(pieces, request.stop if request is not None else None))
         self.response_text = response_text
         return response_text
 
     def stream(
         self, prompt: str, max_tokens: int = 100, request: Optional["ChatRequest"] = None
     ) -> Generator[str, None, str]:
-        """Yield generated text as it is produced. Yields nothing for an empty or over-long prompt.
+        """Yield generated text as it is produced. Yields nothing for an empty prompt.
+
+        Raises :class:`RequestError` (400, as llama-server) if the prompt fills the context.
 
         Returns, and sets ``finish_reason`` to, "length" if generation ran out of
         ``max_tokens`` or context, else "stop".
@@ -493,8 +548,10 @@ class ServerSlot:
         if not prompt_tokens:
             return self.finish_reason
         if len(prompt_tokens) >= self.config.n_ctx:
-            self.finish_reason = "length"
-            return self.finish_reason
+            raise RequestError(
+                f"request ({len(prompt_tokens)} tokens) exceeds the available context size "
+                f"({self.config.n_ctx} tokens), try increasing it"
+            )
 
         decode_prompt(context, prompt_tokens)
         assert self.sampler is not None
@@ -509,7 +566,8 @@ class ServerSlot:
         if tail:
             yield tail
         # sample_tokens also ends on an end-of-generation token or a cancel; only these two are "length"
-        if n >= max_tokens or len(prompt_tokens) + n >= self.config.n_ctx:
+        # sample_tokens returns after a token decoded at the last position only if it then samples a non-EOG one
+        if n >= max_tokens or len(prompt_tokens) + n > self.config.n_ctx:
             self.finish_reason = "length"
         return self.finish_reason
 
@@ -634,7 +692,7 @@ class PythonServer:
             prompt = self._messages_to_prompt(request.messages)
 
             # Use the new simplified approach
-            max_tokens = request.max_tokens or 100
+            max_tokens = request.max_tokens or self.config.n_ctx
             generated_text = slot.process_and_generate(prompt, max_tokens, request=request)
             truncated = "".join(stop_at([generated_text], request.stop))
             reason = resolve_finish_reason(slot.finish_reason, truncated != generated_text)
@@ -674,7 +732,7 @@ class PythonServer:
             slot.task_id = str(uuid.uuid4())
             slot.is_processing = True
             prompt = self._messages_to_prompt(request.messages)
-            with closing(slot.stream(prompt, request.max_tokens or 100, request)) as pieces:
+            with closing(slot.stream(prompt, request.max_tokens or self.config.n_ctx, request)) as pieces:
                 stopped = yield from stop_at(pieces, request.stop)
             return resolve_finish_reason(slot.finish_reason, stopped)
         finally:
@@ -888,13 +946,15 @@ class PythonServer:
 
             def _stream(self, pieces: Generator[str, None, Optional[str]], model: str) -> None:
                 """Send `pieces` as server-sent events; the connection closes at the end."""
-                self.close_connection = True  # the body has no length, so its end is the close
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream")
-                self.send_header("Cache-Control", "no-cache")
-                self.end_headers()
-                with closing(sse_chunks(model, pieces)) as events:
+                # Raises SlotsBusy or RequestError before the status line is sent.
+                events = sse_chunks(model, pieces)
+                with closing(events):
+                    self.close_connection = True  # the body has no length, so its end is the close
                     try:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream")
+                        self.send_header("Cache-Control", "no-cache")
+                        self.end_headers()
                         for event in events:
                             self.wfile.write(event)
                             self.wfile.flush()

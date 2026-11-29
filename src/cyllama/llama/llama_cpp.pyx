@@ -3124,6 +3124,9 @@ cdef class LlamaContext:
             raise RuntimeError("LlamaModel is closed")
         if self.ptr is NULL:
             raise RuntimeError("LlamaContext is closed")
+        # llama.cpp keeps the raw ctx_other pointer and reads its memory and model
+        if self._ctx_other is not None and (<LlamaContext>self._ctx_other).ptr is NULL:
+            raise RuntimeError("ctx_other (the source/target context) is closed")
         return 0
 
     def __cinit__(self):
@@ -3192,6 +3195,11 @@ cdef class LlamaContext:
                 )
 
         cdef llama.llama_context_params cparams = self.params.p
+        # params stored ctx_other's pointer when it was set; it may have been closed since
+        if self._ctx_other is not None:
+            if (<LlamaContext>self._ctx_other).ptr is NULL:
+                raise ValueError("params.ctx_other has been closed")
+            cparams.ctx_other = (<LlamaContext>self._ctx_other).ptr
         cdef llama.llama_sampler_seq_config * configs = NULL
         cdef LlamaSampler smpl
         cdef Py_ssize_t k
@@ -3835,12 +3843,17 @@ cdef class LlamaContext:
     # -------------------------------------------------------------------------
 
     cdef int _check_batch_size(self, LlamaBatch batch, bint encoder) except -1:
-        # llama_encode / llama_decode GGML_ASSERT these limits, which aborts the process.
         if batch._closed:
             raise RuntimeError("LlamaBatch is closed")
-        cdef int n = batch.p.n_tokens
+        return self._check_n_tokens(batch.p.n_tokens, encoder)
+
+    cdef int _check_n_tokens(self, int n, bint encoder) except -1:
+        # llama_encode / llama_decode GGML_ASSERT these limits, which aborts the process.
         cdef uint32_t n_batch = llama.llama_n_batch(self.ptr)
         cdef uint32_t n_ubatch = llama.llama_n_ubatch(self.ptr)
+        # a context without memory (e.g. BERT) runs decode as encode, in one ubatch
+        if llama.llama_get_memory(self.ptr) is NULL:
+            encoder = True
         if n < 0:
             raise ValueError(f"batch has a negative token count ({n})")
         if not encoder and <uint32_t>n > n_batch:
@@ -3851,7 +3864,7 @@ cdef class LlamaContext:
         if (encoder or not llama.llama_get_causal_attn(self.ptr)) and <uint32_t>n > n_ubatch:
             raise ValueError(
                 f"batch of {n} tokens exceeds the context's n_ubatch={n_ubatch}; "
-                "non-causal attention processes a batch in one ubatch"
+                "encoding and non-causal attention process a batch in one ubatch"
             )
         return 0
 
@@ -3931,6 +3944,8 @@ cdef class LlamaContext:
         batch._check_usable()
         if process_type not in (LLAMA_PROCESS_TYPE_ENCODE, LLAMA_PROCESS_TYPE_DECODE):
             raise ValueError(f"invalid process_type {process_type}")
+        # the batch holds at most n_batch entries; encode and non-causal decode assert n_ubatch
+        self._check_n_tokens(len(batch), process_type == LLAMA_PROCESS_TYPE_ENCODE)
         cdef llama.llama_context * ctx_ptr = self.ptr
         cdef llama.llama_batch_ext * c_batch = batch.ptr
         cdef llama.llama_process_type c_type = <llama.llama_process_type>process_type
@@ -4184,10 +4199,9 @@ cdef class LlamaContext:
     def get_logits(self) -> Optional[list[float]]:
         """Token logits obtained from the last call to llama_decode().
 
-        Returns ``None`` when the last decode did not request logits
-        (e.g. all ``llama_batch.logits[i] == 0``); this is an expected
-        condition rather than an error, so callers can branch on the
-        return value directly.
+        Returns ``None`` only when llama.cpp has no logits buffer. The values
+        are meaningful only after a decode that requested logits; otherwise
+        the buffer may hold zeros or stale values.
 
         On success returns the first ``n_vocab`` floats from the
         underlying buffer (row 0 of the ``[n_outputs, n_vocab]``

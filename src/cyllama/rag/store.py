@@ -157,7 +157,7 @@ class SqliteVectorStore(VectorStoreProtocol):
             db_path: SQLite database path (":memory:" for in-memory)
             table_name: Name of the embeddings table
             metric: Distance metric: "cosine", "l2", "dot", "l1", "squared_l2"
-            vector_type: Vector storage type: "float32", "float16", "int8", "uint8", "bfloat16"
+            vector_type: Vector storage type: "float32", "float16", "int8" or "uint8"
             embedding_model_path: Optional path to the embedding model GGUF
                 used to populate this store. If provided, the model's
                 basename and file size are recorded in the metadata table
@@ -375,7 +375,11 @@ class SqliteVectorStore(VectorStoreProtocol):
         if "created_at" not in stored:
             meta_to_write["created_at"] = datetime.now(timezone.utc).isoformat()
 
+        # Write only changed keys: an unconditional write made every open a write
+        # transaction, so concurrent readers serialized on the lock and timed out.
         for key, value in meta_to_write.items():
+            if stored.get(key) == value:
+                continue
             self.conn.execute(
                 f"INSERT OR REPLACE INTO {meta_table} (key, value) VALUES (?, ?)",
                 (key, value),

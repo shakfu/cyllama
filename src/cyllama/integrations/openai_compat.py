@@ -140,9 +140,6 @@ class ChatCompletions:
         Returns:
             ChatCompletion or iterator of ChatCompletionChunk if streaming
         """
-        # Format messages into prompt
-        prompt = self._format_messages(messages)
-
         # Create config
         config = GenerationConfig(
             temperature=temperature,
@@ -152,47 +149,21 @@ class ChatCompletions:
             **{k: v for k, v in kwargs.items() if hasattr(GenerationConfig, k)},
         )
 
+        # LLM.chat renders the model's chat template; plain "User:/Assistant:" text is not what instruct models are trained on.
         if stream:
-            return self._create_stream(messages, prompt, config)
+            return self._create_stream(messages, config)
         else:
-            return self._create_completion(messages, prompt, config)
+            return self._create_completion(messages, config)
 
-    def _format_messages(self, messages: List[Dict[str, str]]) -> str:
-        """Format messages into a prompt string."""
-        # Simple implementation - could be enhanced with model-specific templates
-        prompt_parts = []
-        for msg in messages:
-            role = msg.get("role", "user")
-            content = msg.get("content", "")
-
-            if role == "system":
-                prompt_parts.append(f"System: {content}")
-            elif role == "user":
-                prompt_parts.append(f"User: {content}")
-            elif role == "assistant":
-                prompt_parts.append(f"Assistant: {content}")
-
-        prompt_parts.append("Assistant:")
-        return "\n\n".join(prompt_parts)
-
-    def _create_completion(
-        self, messages: List[Dict[str, str]], prompt: str, config: GenerationConfig
-    ) -> ChatCompletion:
+    def _create_completion(self, messages: List[Dict[str, str]], config: GenerationConfig) -> ChatCompletion:
         """Create a non-streaming completion."""
-        # Tokenize for usage stats
-        prompt_tokens = self.generator.vocab.tokenize(prompt, add_special=True, parse_special=True)
-
         # Generate - returns Response object (cast: stream=False guarantees Response)
-        response = cast(Response, self.generator(prompt, config=config, stream=False))
+        response = cast(Response, self.generator.chat(messages, config=config, stream=False))
 
-        # Use stats from Response if available, otherwise count tokens manually
-        if response.stats is not None:
-            prompt_token_count = response.stats.prompt_tokens
-            completion_token_count = response.stats.generated_tokens
-        else:
-            prompt_token_count = len(prompt_tokens)
-            response_tokens = self.generator.vocab.tokenize(response.text, add_special=False, parse_special=False)
-            completion_token_count = len(response_tokens)
+        # _generate always sets stats
+        stats = response.stats
+        prompt_token_count = stats.prompt_tokens if stats is not None else 0
+        completion_token_count = stats.generated_tokens if stats is not None else 0
 
         # Create response
         completion = ChatCompletion(
@@ -213,9 +184,7 @@ class ChatCompletions:
 
         return completion
 
-    def _create_stream(
-        self, messages: List[Dict[str, str]], prompt: str, config: GenerationConfig
-    ) -> Iterator[ChatCompletionChunk]:
+    def _create_stream(self, messages: List[Dict[str, str]], config: GenerationConfig) -> Iterator[ChatCompletionChunk]:
         """Create a streaming completion."""
         completion_id = f"chatcmpl-{uuid.uuid4().hex[:8]}"
 
@@ -225,14 +194,15 @@ class ChatCompletions:
         )
 
         # Content chunks
-        for chunk in self.generator(prompt, config=config, stream=True):
+        for chunk in self.generator.chat(messages, config=config, stream=True):
             yield ChatCompletionChunk(
                 id=completion_id, choices=[StreamChoice(index=0, delta=DeltaMessage(content=chunk), finish_reason=None)]
             )
 
         # Final chunk
         yield ChatCompletionChunk(
-            id=completion_id, choices=[StreamChoice(index=0, delta=DeltaMessage(), finish_reason="stop")]
+            id=completion_id,
+            choices=[StreamChoice(index=0, delta=DeltaMessage(), finish_reason=self.generator._last_finish_reason)],
         )
 
 

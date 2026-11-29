@@ -725,6 +725,8 @@ class HybridStore:
         # special characters like hyphens (e.g., "PEP-8" becomes '"PEP-8"')
         # This treats each word as a literal phrase
         words = query.split()
+        if not words:
+            return []  # MATCH '' is an FTS5 syntax error; a blank query matches nothing
         # FTS5 string literals escape '"' by doubling it; 5" floppy raised OperationalError.
         escaped_query = " ".join('"' + word.replace('"', '""') + '"' for word in words)
 

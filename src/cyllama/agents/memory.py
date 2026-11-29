@@ -18,7 +18,7 @@ Example::
     from cyllama.rag import RAG
     from cyllama.agents import SemanticMemory, rag_as_tool, ReActAgent
 
-    rag = RAG.from_documents([])  # empty store
+    rag = RAG(embedding_model="embed.gguf", generation_model="llm.gguf")  # empty store
     memory = SemanticMemory(rag)
 
     # Write into a per-user namespace.

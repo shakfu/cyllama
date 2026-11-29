@@ -1409,10 +1409,14 @@ cdef class WhisperContext:
         Returns ``""`` for tokens with no string form (e.g. special tokens
         like ``<|endoftext|>`` if the model returns NULL for them).
         """
+        # whisper.cpp reads id_to_token.at(token); an unknown id threw through the C ABI and aborted
+        if not 0 <= token < wh.whisper_n_vocab(self._ptr()):
+            raise IndexError(f"token id {token} out of range")
         cdef const char * result = wh.whisper_token_to_str(self._ptr(), token)
         if result == NULL:
             return ""
-        return result.decode('utf-8')
+        # byte-level BPE: a token can hold part of a multi-byte UTF-8 character
+        return result.decode('utf-8', errors='replace')
 
     def token_eot(self):
         """End-of-transcript special token id (``<|endoftext|>``)."""
@@ -1872,7 +1876,8 @@ cdef class WhisperContext:
         cdef const char * result = wh.whisper_full_get_segment_text(self._ptr(), i_segment)
         if result == NULL:
             return ""
-        return result.decode('utf-8')
+        # a segment split at a token boundary can end inside a multi-byte character
+        return result.decode('utf-8', errors='replace')
 
     def full_n_tokens(self, int i_segment):
         """Number of tokens in segment ``i_segment``.
@@ -1892,7 +1897,8 @@ cdef class WhisperContext:
         cdef const char * result = wh.whisper_full_get_token_text(self._ptr(), i_segment, i_token)
         if result == NULL:
             return ""
-        return result.decode('utf-8')
+        # byte-level BPE: a token can hold part of a multi-byte UTF-8 character
+        return result.decode('utf-8', errors='replace')
 
     def full_get_token_id(self, int i_segment, int i_token):
         """Vocabulary id for token ``i_token`` of segment ``i_segment``."""

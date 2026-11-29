@@ -8,7 +8,7 @@ This document maps the canonical agent patterns from the literature onto their c
 
 - **Gap** — what's missing or possible as a future refinement, if anything.
 
-The five "worth-doing" pattern gaps identified in the original audit have all landed; the [Gap summary](#gap-summary) records what shipped and what residual refinements remain. Patterns the framework intentionally does not support are explicitly listed.
+The six "worth-doing" pattern gaps identified in the original audit have all landed; the [Gap summary](#gap-summary) records what shipped and what residual refinements remain. Patterns the framework intentionally does not support are explicitly listed.
 
 For the broader question "should I use schema or contracts for X?" see [`contracts.md`](contracts.md) and [`../dev/contract-agent.md`](../dev/contract-agent.md).
 
@@ -86,7 +86,7 @@ loop = ReflectionLoop(worker, critic, max_attempts=3)
 result = loop.run("Implement quicksort with a 3-way partition.")
 ```
 
-`ReflectionLoop(worker, critic, max_attempts=3, acceptance_marker="ACCEPT", critique_prefix=..., revision_template=...)` lives in `composition.py`. The critic's answer is checked for a substring match (case-insensitive) on `acceptance_marker`; on a miss, the worker is re-invoked with the task augmented by the draft and the critic feedback (overridable via `revision_template`). Streams emit worker events tagged `source="worker"` and critic events tagged `source="critic"`, with `parent_event_id` linking each pass; the loop's own final ANSWER event has no source.
+`ReflectionLoop(worker, critic, max_attempts=3, acceptance_marker="ACCEPT", critique_prefix=..., revision_template=...)` lives in `composition.py`. The critic's answer must contain `acceptance_marker` as a case-insensitive whole word, not preceded by a negation such as `not` within three words; on a miss, the worker is re-invoked with the task augmented by the draft and the critic feedback (overridable via `revision_template`). Streams emit worker events tagged `source="worker"` and critic events tagged `source="critic"`, with `parent_event_id` linking each pass; the loop's own final ANSWER event has no source.
 
 **Gap**: none for the basic pattern. Parallel critic ensembles (multiple critics voting) and reward-model-based acceptance are possible future extensions.
 
@@ -96,9 +96,9 @@ result = loop.run("Implement quicksort with a 3-way partition.")
 
 **Status: not supported.** Reference: *Tree of Thoughts: Deliberate Problem Solving with Large Language Models* (Yao et al., 2023).
 
-ToT requires forking the generation state at each thought node and exploring multiple branches before committing — typically with KV-cache snapshotting so divergent branches don't recompute the shared prefix. cyllama's public API does not expose KV-cache snapshot / restore primitives, and the agent loops are linear (single stream of events, no branching).
+ToT requires forking the generation state at each thought node and exploring multiple branches before committing — typically with KV-cache snapshotting so divergent branches don't recompute the shared prefix. `LlamaContext` exposes low-level state copy primitives (`get_state_data()` / `set_state_data()`, `memory_seq_cp()`). `LLM` and the agent loops do not use them, and the loops are linear (single stream of events, no branching).
 
-Implementing ToT would require: (a) public `LlamaContext.snapshot()` / `restore()` (currently absent), and (b) a branching agent loop that maintains a frontier of candidate states with scoring. Significant new machinery; non-trivial value for cyllama's typical user.
+Implementing ToT would require: (a) branch snapshot / restore wired into the `LLM` generation path, and (b) a branching agent loop that maintains a frontier of candidate states with scoring. Significant new machinery; non-trivial value for cyllama's typical user.
 
 **Gap**: structurally hard. See [Gap summary](#gap-summary) -- explicitly **not on the roadmap** unless a use case forces it.
 
@@ -365,7 +365,7 @@ None of these block the pattern; they're refinements waiting on real use cases.
 
 These appear in the table above but won't be addressed without a forcing use case. Listed here to make the position explicit.
 
-- **Tree of Thoughts (§4)** -- requires public `LlamaContext.snapshot()` / `restore()` (currently absent) plus a branching agent loop with a scored candidate frontier. Significant new machinery; non-trivial value for cyllama's typical user.
+- **Tree of Thoughts (§4)** -- requires branch snapshot / restore in the `LLM` generation path plus a branching agent loop with a scored candidate frontier. Significant new machinery; non-trivial value for cyllama's typical user.
 
 - **Autonomous / AutoGPT (§8)** -- structurally opposed to cyllama's design stance (bounded loops, loop detection, max_iterations, contracts for budget invariants). Unbounded goal-decomposition is what the framework actively prevents.
 

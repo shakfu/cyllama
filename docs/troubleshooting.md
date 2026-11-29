@@ -272,8 +272,8 @@ response = chat(messages, model_path="model.gguf")
 3. **Check build used Metal:**
 
    ```bash
-   make show-backends
-   # Should show GGML_METAL=1
+   cyllama info
+   # llama.cpp "built:" line should list Metal
    ```
 
 4. **Rebuild with Metal:**
@@ -380,7 +380,7 @@ Cyllama automatically discovers CUDA DLL paths when built with `GGML_CUDA=1`, bu
 **Solution:** Restrict ggml-vulkan to the discrete GPU with `GGML_VK_VISIBLE_DEVICES` (same semantics as `CUDA_VISIBLE_DEVICES`):
 
 ```bash
-# Find the right index — ggml-vulkan prints devices at init
+# Find the right index -- ggml-vulkan prints devices at init
 GGML_VK_VISIBLE_DEVICES=1 uv run cyllama info
 ```
 
@@ -444,7 +444,7 @@ agent = ReActAgent(
 def safe_calculate(expression: str) -> str:
     """Safely evaluate a math expression."""
     try:
-        result = eval(expression)
+        result = simple_eval(expression)  # from simpleeval; never eval() model output
         return str(result)
     except Exception as e:
         return f"Error: Could not evaluate '{expression}': {e}"

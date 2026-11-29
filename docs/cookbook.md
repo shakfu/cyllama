@@ -238,11 +238,15 @@ schema = {
 # Convert to grammar
 grammar = json_schema_to_grammar(schema)
 
-gen = LLM("models/llama.gguf")
+# GenerationConfig and LLM take no grammar. Pass it to a low-level sampler:
+from cyllama.llama.llama_cpp import LlamaModel, LlamaSampler
 
-# Note: Grammar support requires additional integration
-# This shows the concept; actual implementation may vary
+model = LlamaModel("models/llama.gguf")
+sampler = LlamaSampler()
+sampler.add_grammar(model.get_vocab(), grammar, "root")
 ```
+
+`ConstrainedAgent` uses the same mechanism for tool calls.
 
 ### List Generation
 
@@ -257,14 +261,14 @@ config = GenerationConfig(
 
 def generate_list(topic: str, count: int = 5) -> list:
     prompt = f"List {count} {topic} (one per line):\n\n1."
-    response = gen(prompt, config=config)
+    text = "1." + gen(prompt, config=config).text
 
     # Parse numbered list
-    items = ["1." + response]
-    for item in items[0].split("\n"):
-        item = item.strip()
-        if item and item[0].isdigit():
-            items.append(item.split(".", 1)[1].strip())
+    items = []
+    for line in text.split("\n"):
+        line = line.strip()
+        if line and line[0].isdigit() and "." in line:
+            items.append(line.split(".", 1)[1].strip())
 
     return items[:count]
 
@@ -446,7 +450,7 @@ def generate_response(prompt, temperature, max_tokens):
         temperature=temperature,
         max_tokens=max_tokens
     )
-    return generator(prompt, config=config)
+    return generator(prompt, config=config).text
 
 interface = gr.Interface(
     fn=generate_response,

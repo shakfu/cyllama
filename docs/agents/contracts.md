@@ -1,6 +1,6 @@
 # Contract recipes
 
-> **TL;DR.** Use `Annotated[]` constraint markers (`Ge`, `Le`, `Pattern`, > etc.) for per-argument type, range, enum, pattern, and length checks. > Use **contracts** (`@pre`, `@post`, agent-level callbacks) for the > things schema cannot express: cross-field rules, state-dependent rules, > behavioral postconditions on return values, and invariants that span > multiple agent iterations.
+> **TL;DR.** Use `Annotated[]` constraint markers (`Ge`, `Le`, `Pattern`, etc.) for per-argument type, range, enum, pattern, and length checks. Use **contracts** (`@pre`, `@post`, agent-level callbacks) for the things schema cannot express: cross-field rules, state-dependent rules, behavioral postconditions on return values, and invariants that span multiple agent iterations.
 
 This document is a cookbook of working contract patterns. Each recipe explains *what* the rule is, *why* schema can't express it, and *where* to attach it. For the design rationale, see [`docs/dev/contract-agent.md`](../dev/contract-agent.md).
 
@@ -41,7 +41,7 @@ def query_users(deadline: float) -> list[User]:
     return db.fetch_users()
 ```
 
-**Closures capture the state.** The predicate is plain Python, so it can read from any object in scope. Multiple `@pre` decorators stack; they all run, in declaration order.
+**Closures capture the state.** The predicate is plain Python, so it can read from any object in scope. Multiple `@pre` decorators stack. They run in declaration order, and the first failure stops the check.
 
 ---
 

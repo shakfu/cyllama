@@ -324,6 +324,9 @@ result = agent.run("What is 100 / 4?")
 | `allow_reasoning` | `bool` | `False` | Include reasoning field |
 | `use_cache` | `bool` | `True` | Cache compiled grammars |
 | `detect_loops` | `bool` | `True` | Enable loop detection |
+| `max_consecutive_same_action` | `int` | `2` | Same action repeat limit |
+| `max_consecutive_same_tool` | `int` | `4` | Same tool repeat limit |
+| `max_context_chars` | `int` | `16000` | Context truncation limit |
 
 **Output Format:**
 
@@ -584,7 +587,7 @@ loop = ReflectionLoop(worker, critic, max_attempts=3)
 result = loop.run("Implement quicksort with a 3-way partition.")
 ```
 
-The critic's answer is checked for `acceptance_marker` (default `"ACCEPT"`, case-insensitive substring match); on a miss, the worker is re-invoked with the prior draft and the critic's feedback folded in via an overridable `revision_template`. Streamed events from each pass carry `source="worker"` and `source="critic"` annotations.
+The critic's answer is checked for `acceptance_marker` (default `"ACCEPT"`). The match is a case-insensitive whole word, optionally with an `-ED` or `-S` suffix. A negation such as `not` or `cannot` in the three preceding words rejects it; on a miss, the worker is re-invoked with the prior draft and the critic's feedback folded in via an overridable `revision_template`. Streamed events from each pass carry `source="worker"` and `source="critic"` annotations.
 
 #### `plan_and_execute` -- Plan-and-Execute pattern
 
@@ -1039,7 +1042,7 @@ Not available on the async wrappers: `max_context_chars` (both), and `format`, `
 
 ### Thread Safety
 
-Async agents use an internal lock to serialize access, ensuring thread-safe operation. For true parallel execution, create multiple agent instances:
+Each async agent holds an `asyncio.Lock`. Concurrent `run` and `stream` calls on one instance run one at a time. For parallel execution, create multiple agent instances, each with its own `LLM`:
 
 ```python
 async def parallel_agents():
@@ -1080,7 +1083,7 @@ async def parallel_agents():
 
 - The inner agent is `ReActAgent` by default. `--inner-agent constrained` (`inner_agent_type="constrained"`) uses `ConstrainedAgent`, whose tool calls are grammar-constrained JSON and so always parse. Small models often write ReAct actions that do not.
 
-- Not supported: image and audio prompts, plans, HTTP MCP servers, authentication methods.
+- Not supported: image and audio prompts, plans, HTTP MCP servers in `session/new`, authentication methods. The `--mcp-http` CLI flag does connect HTTP servers at startup.
 
 The message shapes are tested against the schema, and the protocol has been run in Zed: streaming, `@` file mentions, `read_file`, and permission-gated writes. Commands, cancel and `session/load` have not been tried in an editor yet.
 

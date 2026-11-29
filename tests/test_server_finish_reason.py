@@ -119,10 +119,11 @@ def test_end_of_generation_is_stop(model, monkeypatch):
     gc.collect()
 
 
-def test_over_long_prompt_is_length(model):
+def test_over_long_prompt_is_request_error(model):
+    # llama-server answers 400 exceed_context_size_error; an empty 200 "length" hid the cause
     slot = _slot(model, n_ctx=32)
-    pieces, reason = _drain(slot.stream("word " * 64, max_tokens=5, request=_request()))
-    assert (pieces, reason) == ([], "length")
+    with pytest.raises(srv.RequestError, match="exceeds the available context size"):
+        _drain(slot.stream("word " * 64, max_tokens=5, request=_request()))
     del slot
     gc.collect()
 

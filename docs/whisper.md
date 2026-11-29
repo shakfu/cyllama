@@ -8,7 +8,7 @@ The whisper module provides Python bindings to whisper.cpp, enabling:
 
 - Speech-to-text transcription
 
-- Multi-language support (100+ languages)
+- Multi-language support (100 languages)
 
 - Translation to English
 
@@ -16,7 +16,7 @@ The whisper module provides Python bindings to whisper.cpp, enabling:
 
 - Voice activity detection (VAD)
 
-- GPU acceleration (Metal, CUDA)
+- GPU acceleration through the ggml backend in the build (Metal, CUDA, Vulkan, ...)
 
 ## Quick Start
 
@@ -242,7 +242,7 @@ code = lang_str(0)  # Returns "en"
 name = lang_str_full(0)  # Returns "english"
 
 # Get maximum language ID
-max_id = lang_max_id()  # Returns ~100
+max_id = lang_max_id()  # Returns 99
 ```
 
 ### Module Functions
@@ -416,14 +416,14 @@ def transcribe_stream(audio_stream, model_path: str, chunk_seconds: float = 30.0
 
 ## Model Selection
 
-| Model | Size | Memory | Speed | Quality |
-|-------|------|--------|-------|---------|
-| tiny | 75 MB | ~400 MB | Fastest | Basic |
-| base | 142 MB | ~500 MB | Fast | Good |
-| small | 466 MB | ~1 GB | Medium | Better |
-| medium | 1.5 GB | ~2.5 GB | Slow | Great |
-| large-v3 | 3 GB | ~5 GB | Slowest | Best |
-| large-v3-turbo | 1.6 GB | ~3 GB | Medium | Great |
+| Model | Size | Speed | Quality |
+|-------|------|-------|---------|
+| tiny | 75 MB | Fastest | Basic |
+| base | 142 MB | Fast | Good |
+| small | 466 MB | Medium | Better |
+| medium | 1.5 GB | Slow | Great |
+| large-v3 | 3 GB | Slowest | Best |
+| large-v3-turbo | 1.6 GB | Medium | Great |
 
 **English-only models** (`.en` suffix) are faster and more accurate for English:
 
@@ -441,7 +441,7 @@ Download models from [Hugging Face](https://huggingface.co/ggerganov/whisper.cpp
 
 1. **Use GPU**: Enable `use_gpu=True` in context params
 
-2. **Use Flash Attention**: Enable `flash_attn=True` for faster inference
+2. **Use Flash Attention**: `flash_attn=True` is the default; disable it only for DTW timestamps
 
 3. **Match model to task**: Use `.en` models for English-only content
 

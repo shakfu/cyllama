@@ -10,11 +10,11 @@ The llama.cpp integration provides multiple layers of API access:
 
 - **Streaming**: Token-by-token output with callbacks for real-time applications
 
-- **Batch Processing**: 3-10x throughput improvements for bulk workloads
+- **Batch Processing**: Multiple prompts decoded in one batch
 
 - **Server Implementations**: OpenAI-compatible REST APIs via EmbeddedServer or PythonServer
 
-- **Advanced Features**: Speculative decoding (2-3x speedup), context caching, GGUF manipulation
+- **Advanced Features**: Speculative decoding, context caching, GGUF manipulation
 
 Key configuration options include `temperature`, `top_p`, `top_k` for sampling control, and `n_gpu_layers`, `n_ctx`, `n_batch` for performance tuning.
 
@@ -24,7 +24,7 @@ Speech recognition capabilities include:
 
 - **Transcription**: Convert audio to text with segment-level timestamps
 
-- **Translation**: Automatic translation to English from 100+ languages
+- **Translation**: Automatic translation to English from 100 languages
 
 - **Word Timestamps**: Token-level timing via DTW alignment
 

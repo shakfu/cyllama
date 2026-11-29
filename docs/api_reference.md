@@ -254,7 +254,7 @@ class Response:
 
 - `stats` (GenerationStats, optional): Statistics including timing and token counts
 
-- `finish_reason` (str): Reason for completion ("stop", "length", etc.)
+- `finish_reason` (str): Reason for completion: `"stop"`, or `"length"` when `max_tokens` is reached
 
 - `model` (str): Path to the model used
 
@@ -327,9 +327,11 @@ class GenerationStats:
     generated_tokens: int    # Number of tokens generated
     total_time: float        # Total generation time (seconds)
     tokens_per_second: float # Generation speed
-    prompt_time: float       # Time for prompt processing
-    generation_time: float   # Time for token generation
+    prompt_time: float = 0.0       # Time for prompt processing
+    generation_time: float = 0.0   # Time for token generation
 ```
+
+`LLM` does not populate `prompt_time` or `generation_time`; both stay `0.0`.
 
 ---
 
@@ -605,23 +607,6 @@ Defaults live in `cyllama/defaults.py`.
 
 ---
 
-### `GenerationStats` Dataclass
-
-Statistics from a generation run.
-
-```python
-@dataclass
-class GenerationStats:
-    prompt_tokens: int
-    generated_tokens: int
-    total_time: float
-    tokens_per_second: float
-    prompt_time: float = 0.0
-    generation_time: float = 0.0
-```
-
----
-
 ## Async API
 
 The async API provides non-blocking generation for use in async applications (FastAPI, aiohttp, etc.).
@@ -788,6 +773,8 @@ async def stream_complete_async(
 **Example:**
 
 ```python
+from cyllama.api import stream_complete_async  # not exported from the top-level package
+
 async for chunk in stream_complete_async("Tell me a story", "model.gguf"):
     print(chunk, end="", flush=True)
 ```
@@ -874,8 +861,7 @@ class CyllamaLLM(LLM):
 
 ```python
 from cyllama.integrations import CyllamaLLM
-from langchain.chains import LLMChain
-from langchain.prompts import PromptTemplate
+from langchain_core.prompts import PromptTemplate
 
 llm = CyllamaLLM(model_path="models/llama.gguf", temperature=0.7)
 
@@ -884,11 +870,11 @@ prompt = PromptTemplate(
     template="Explain {topic} in simple terms:"
 )
 
-chain = LLMChain(llm=llm, prompt=prompt)
-result = chain.run(topic="quantum computing")
+chain = prompt | llm
+result = chain.invoke({"topic": "quantum computing"})
 
 # With streaming
-from langchain.callbacks.streaming_stdout import StreamingStdOutCallbackHandler
+from langchain_core.callbacks import StreamingStdOutCallbackHandler
 
 # Tokens stream to callbacks whenever a callback manager is attached.
 llm = CyllamaLLM(
@@ -1313,7 +1299,7 @@ grammar = json_schema_to_grammar(schema)
 # Use with generation
 from cyllama.llama.llama_cpp import LlamaSampler
 sampler = LlamaSampler()
-sampler.add_grammar(grammar)
+sampler.add_grammar(model.get_vocab(), grammar, "root")  # model: a loaded LlamaModel
 ```
 
 ---
@@ -1426,7 +1412,7 @@ python -m cyllama.llama.cli -m models/llama.gguf \
 
 > **Deprecated.** `Speculative` and `SpeculativeParams` will be removed in the next release. `tests/examples/speculative_example.py` implements the draft/verify loop on the public API.
 
-Use draft model for 2-3x inference speedup.
+A draft model proposes tokens; the target model verifies them.
 
 ```python
 from cyllama.llama.llama_cpp import (
@@ -1735,9 +1721,9 @@ for i in range(ctx.full_n_segments()):
 
 ## Stable Diffusion Integration
 
-Image generation using stable-diffusion.cpp. Supports SD 1.x/2.x, SDXL, SD3, FLUX, video generation (Wan/CogVideoX), and ESRGAN upscaling.
+Image generation using stable-diffusion.cpp. Supports SD 1.x/2.x, SDXL, SD3, FLUX, video generation (Wan, LTX-2, HunyuanVideo, LingBot-Video, MiniMax-H3), and ESRGAN upscaling.
 
-**Note**: Build with `WITH_STABLEDIFFUSION=1` to enable this module.
+**Note**: The module is built by default. `WITH_STABLEDIFFUSION=0` at build time omits it.
 
 The module is exposed as `cyllama.sd` (CLI: `python -m cyllama.sd`). For broader narrative documentation, see [`docs/stable_diffusion.md`](stable_diffusion.md); this section is the API reference.
 
@@ -1795,7 +1781,7 @@ def text_to_image(
 ) -> SDImage
 ```
 
-`SampleMethod.COUNT` and `Scheduler.COUNT` are auto-detect sentinels — the C library picks based on the loaded model. `eta=float('inf')` resolves to a method-specific default. `hires_fix=True` enables hires-fix two-pass generation with default latent upscale; for finer control use `SDImageGenParams.set_hires_fix(...)`.
+`SampleMethod.COUNT` and `Scheduler.COUNT` are auto-detect sentinels -- the C library picks based on the loaded model. `eta=float('inf')` resolves to a method-specific default. `hires_fix=True` enables hires-fix two-pass generation with default latent upscale; for finer control use `SDImageGenParams.set_hires_fix(...)`.
 
 ### `text_to_images()`
 
@@ -1827,7 +1813,7 @@ def image_to_image(
 
 ### `SDContext`
 
-Persistent generation context — load the model once, generate many times.
+Persistent generation context -- load the model once, generate many times.
 
 ```python
 from cyllama.sd import SDContext, SDContextParams, SampleMethod, Scheduler
@@ -1864,7 +1850,7 @@ with SDContext(params) as ctx:
 
 - `generate(**kwargs) -> List[SDImage]`: Text/img2img/inpaint/ControlNet generation.
 
-- `generate_with_params(params: SDImageGenParams) -> List[SDImage]`: Low-level entry point taking a fully populated params object — needed for advanced features (LoRAs, reference images, Photo Maker, PuLID, hires-fix model upscalers, full cache configuration).
+- `generate_with_params(params: SDImageGenParams) -> List[SDImage]`: Low-level entry point taking a fully populated params object -- needed for advanced features (LoRAs, reference images, Photo Maker, PuLID, hires-fix model upscalers, full cache configuration).
 
 - `generate_video(**kwargs) -> List[SDImage]`: Video frame generation (requires video-capable model).
 
@@ -1942,7 +1928,7 @@ print(img.generation_info)  # sdcpp.generation/v1 JSON str, or None for Python-b
 
 ### `SDImageGenParams`
 
-Full generation parameters; pass to `SDContext.generate_with_params()`. The `text_to_image()` convenience function only exposes a curated subset — drop down to this class for LoRAs, reference images, Photo Maker, PuLID, full cache control, hires-fix model upscalers, etc.
+Full generation parameters; pass to `SDContext.generate_with_params()`. The `text_to_image()` convenience function only exposes a curated subset -- drop down to this class for LoRAs, reference images, Photo Maker, PuLID, full cache control, hires-fix model upscalers, etc.
 
 ```python
 from cyllama.sd import SDImageGenParams, SDImage, HiresUpscaler
@@ -2179,7 +2165,7 @@ set_preview_callback(None)
 
 - `LANCZOS`, `NEAREST`
 
-- `MODEL` (external upscaler model — set `hires_model_path`)
+- `MODEL` (external upscaler model -- set `hires_model_path`)
 
 **`VaeFormat`**: `AUTO`, `FLUX`, `SD3`, `FLUX2`, `WAN`
 
@@ -2214,7 +2200,7 @@ python -m cyllama.sd txt2img \
     --model models/sd_xl_turbo_1.0.q8_0.gguf \
     --prompt "a beautiful sunset" \
     --output sunset.png \
-    --steps 4 --cfg 1.0
+    --steps 4 --cfg-scale 1.0
 
 # img2img / inpaint / ControlNet / video
 python -m cyllama.sd img2img --model M --init-img INPUT --prompt "..." --output OUT
@@ -2248,7 +2234,7 @@ python -m cyllama.sd info
 
 - **FLUX**: FLUX.1 models (dev, schnell)
 
-- **Wan/CogVideoX**: Video generation models (use `generate_video()`)
+- **Wan, LTX-2, HunyuanVideo, LingBot-Video, MiniMax-H3**: Video generation models (use `generate_video()`)
 
 - **LoRA**: Low-rank adaptation files
 
@@ -2325,7 +2311,7 @@ prompts = ["What is 2+2?", "What is 3+3?", "What is 4+4?"]
 # BAD: Sequential processing
 responses = [complete(p, model_path="model.gguf") for p in prompts]
 
-# GOOD: Parallel batch processing (3-10x faster)
+# GOOD: Parallel batch processing
 responses = batch_generate(
     prompts,
     model_path="model.gguf",

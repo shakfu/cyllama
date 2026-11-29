@@ -22,6 +22,60 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ## [Unreleased]
 
+### Changed
+
+- **Server defaults follow llama-server.** An omitted `max_tokens` generates to end of generation or a full context, instead of 100 tokens. An omitted `seed` is random, instead of a fixed 1337.
+
+- **`cyllama transcribe` resets the decoder context per input file**, as upstream's default `no_context=True` does. With the model loaded once, each file was decoded with the previous file's text as its prompt.
+
+- **Gray SD input images are promoted to RGB or RGBA**, as sd-cli does when it loads them. stable-diffusion.cpp aborted on a 1-channel init, end, reference, PhotoMaker or control image for a 3-channel model.
+
+### Fixed
+
+- **Process aborts now raise.** llama.cpp, whisper.cpp or stable-diffusion.cpp asserted, and the interpreter exited, in these cases:
+  - `MtmdContext.eval_chunks` and `MtmdAudioGenerator.step_prompt` with `n_batch` above the context's n_batch;
+  - `LlamaContext.process()` with an ENCODE batch, or any batch on a context without memory (BERT), over n_ubatch;
+  - `WhisperContext.token_to_str` with an unknown id (now `IndexError`);
+  - `canny_preprocess` and `Upscaler.upscale` on an empty image (now `ValueError`).
+
+- **A context created with `ctx_other` raises once that context is closed.** It kept the raw pointer and read the closed context's KV cache.
+
+- **Server errors before the first token get a real status.** A streaming request that found no free slot, or whose prompt filled the context, got a 200 and a cut-off or empty stream. Both servers now answer 503 or 400 before streaming, as llama-server does. In both modes an over-long prompt is a 400, and a generation error in `PythonServer` is a 500; both were an empty 200.
+
+- **`PythonServer` frees a slot only after clearing its KV cache.** A request on another thread could claim the slot and decode while the cache was still being cleared. Non-streaming requests stop sampling at a stop string instead of generating to `max_tokens`.
+
+- **`LLM.chat` and `Chat` send one BOS token.** The template's BOS was kept and tokenization added a second. This affected `chat()`, `AsyncLLM.chat` and the RAG pipeline.
+
+- **`Response.finish_reason` reports `"length"`** when `max_tokens` or the context runs out; it was always `"stop"`. `OpenAICompatibleClient` renders the chat template instead of `User:/Assistant:` text. `complete(config=..., **kwargs)` no longer modifies the caller's config.
+
+- **`BatchGenerator` works on repeated calls and with prompts longer than `batch_size`.** It never cleared the KV cache, so the second call failed in `llama_decode`. Each sequence gets its own sampler; one shared chain applied penalties to the other sequences' tokens.
+
+- **`cyllama.llama.cli -i` reads input after every reply and answers `-p` first.** The loop stopped reading input after the first turn and spun at full CPU.
+
+- **`cyllama transcribe` accepts the flags 1.0.0a1 said it applied**: `--prompt`, `--suppress-regex`, `-nf`, `-sow`, `-nth`, `-ac`, `-tdrz`, `-sns`, `-debug`, and the upstream spellings `-of`/`--output-file` and `--output-words`. argparse rejected all of them. `-ml` takes effect with `-nt`. Token and segment text decode with replacement characters; a token holding part of a UTF-8 character raised `UnicodeDecodeError` and broke `-ojf` on non-ASCII speech.
+
+- **`cyllama sd`: `inpaint` applies `--slg-scale` and `video` applies `--flow-shift`.** Both were parsed and dropped; `SDContext.generate_video` takes `flow_shift`. The inpaint mask loads as one channel, as in sd-cli. Generation re-reads the context pointer after taking the busy lock, so a concurrent `close()` cannot free it mid-call.
+
+- **Grammar-constrained generation works after a cancel.** `generate_with_grammar` never cleared the flag `LLM.cancel()` sets, so every later prefill aborted. Under ACP with `--inner-agent constrained`, every prompt after one `session/cancel` failed. It also takes the LLM's busy lock now.
+
+- **Workflow loops through a static edge re-run every node.** In `gen -> check -> (routed) gen`, `check` was skipped on the second pass, so the loop ended early and reported success. A streaming `agent_node` that fails after a tool call no longer re-runs the agent, which repeated its tool calls.
+
+- **MCP client.** `tools/list` and `resources/list` follow `nextCursor`. Multi-part text results are joined; only the first part was returned. Server `ping` requests get a reply, and the unimplemented `roots` capability is no longer declared. Reconnecting a server name, including on every ACP `session/new` that names it, leaked the old process, as did a failed handshake.
+
+- **Contracts.** `contract_assert(..., policy=...)` honours its override inside a `ContractAgent`. `ContractAgent(agent_type="constrained")` stops on a contract termination; it reported "Unexpected error". `ContractAgent.run` no longer reports failure after a tool error the inner agent recovered from.
+
+- **ACP "Always Allow" persists with the file and sqlite session stores.** The end-of-turn save overwrote the stored permission, so every turn asked again.
+
+- **Reopening a SQLite store no longer takes the write lock.** Every open rewrote its metadata rows, so concurrent readers queued on the write lock and failed under load with "database is locked" or "error during initialization".
+
+- **`TextSplitter` and `TokenTextSplitter` keep chunks within `chunk_size`.** The carried-over overlap could push a chunk past it. With `keep_separator=False`, pieces were joined without their separator, so `"a b"` became `"ab"`.
+
+- **`MarkdownLoader` frontmatter delimiters must be whole `---` lines.** Splitting on the substring cut a value such as `A---B` and leaked the rest into the body. `HybridStore.search` with a whitespace-only `query_text` returns the vector results; it raised an FTS5 syntax error.
+
+- **`from cyllama.rag import *` no longer emits a DeprecationWarning.** `__all__` listed the deprecated `VectorStore` alias.
+
+- **`manage.py clean` accepts `--reset` and `--verbose` again**, so `make reset` and `make remake` work. A helper inserted between the decorators and `do_clean` had taken the options.
+
 ## [1.0.0a1]
 
 ### Security

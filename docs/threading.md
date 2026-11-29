@@ -1,6 +1,8 @@
 # Threading and concurrency in cyllama
 
-> **The rule:** Always use one context per thread. Do not share the same context across threads. > > Applies to every `LLM`, `WhisperContext`, `SDContext`, and `Embedder` instance. cyllama enforces this at runtime for all four — sharing one across threads raises a clear `RuntimeError` instead of silently corrupting state.
+> **The rule:** Always use one context per thread. Do not share the same context across threads.
+>
+> Applies to every `LLM`, `WhisperContext`, `SDContext`, and `Embedder` instance. cyllama enforces this at runtime for all four — sharing one across threads raises a clear `RuntimeError` instead of silently corrupting state.
 
 This page is for users writing multi-threaded or async code with cyllama. It covers:
 
@@ -23,11 +25,11 @@ This page is for users writing multi-threaded or async code with cyllama. It cov
 | `SDContext` | **No** — one per thread | Same situation. The cyllama runtime guard is your only safety net here. |
 | `Embedder` | **No** — one per thread | Holds a `LlamaContext` internally. Concurrent calls raise `RuntimeError`. Same guard pattern as `LLM`. |
 | `AsyncLLM` | One instance per LLM, **shared across coroutines is fine** | Wraps an `LLM` plus an internal `asyncio.Lock` that serializes concurrent `await llm(...)` calls cleanly. |
-| `SqliteVectorStore` | **No** — rejects cross-thread use | Backed by stdlib `sqlite3` with `check_same_thread=True`. The rejection is automatic and surfaces as `sqlite3.ProgrammingError`. For concurrent access, open a separate `SqliteVectorStore` instance per thread on the same DB file (SQLite handles the cross-process locking). |
+| `SqliteVectorStore` | Sequential use only | Opens its `sqlite3` connection with `check_same_thread=False`, so another thread can use it. cyllama adds no lock: serialize writes yourself, or open one instance per thread on the same DB file. |
 | `GenerationConfig` | **Yes** | Plain dataclass of generation parameters. No mutable state worth racing on. |
 | `RAGConfig` | **Yes** | Same — plain dataclass. |
 | `LlamaModel` | Yes for read-only metadata, no for inference | The model weights themselves are immutable after load, so reading model metadata (vocab size, n_params, chat template) is safe. The `LlamaContext` derived from it is the dangerous part. |
-| `Embedder` cache | Yes (internal lock) | The `Embedder`'s LRU cache uses an internal lock for its own bookkeeping. The Embedder *as a whole* still isn't safe to share because of the underlying context. |
+| `Embedder` cache | No | The LRU cache has no lock of its own. `embed()` and `embed_batch()` touch it only inside the `Embedder` busy guard. |
 
 The short version: **anything that wraps a llama.cpp / whisper.cpp / sd.cpp context is one-per-thread**. Pure dataclasses and metadata accessors are fine to share.
 
@@ -46,7 +48,7 @@ The fix is always the same: **create one instance per thread or per worker, don'
 ### Mistake: module-global LLM shared across handlers
 
 ```python
-# ❌ Don't do this
+# Don't do this
 from cyllama import LLM
 
 llm = LLM("model.gguf")  # module global
@@ -61,7 +63,7 @@ If your web framework runs handlers in a thread pool (Flask, Django sync mode, F
 **Fix:** one LLM per worker. The simplest version is a `threading.local()`:
 
 ```python
-# ✅ One LLM per worker thread
+# One LLM per worker thread
 import threading
 from cyllama import LLM
 
@@ -83,7 +85,7 @@ Each worker thread gets its own `LLM` lazily on first request. Memory cost: one 
 ### Mistake: ThreadPoolExecutor with one shared LLM
 
 ```python
-# ❌ Don't do this
+# Don't do this
 from concurrent.futures import ThreadPoolExecutor
 from cyllama import LLM
 
@@ -96,7 +98,7 @@ with ThreadPoolExecutor(max_workers=4) as ex:
 **Fix:** one LLM per worker (matching `max_workers`):
 
 ```python
-# ✅ One LLM per worker
+# One LLM per worker
 from concurrent.futures import ThreadPoolExecutor
 from cyllama import LLM
 from cyllama.utils.platform import resolve_n_threads
@@ -119,7 +121,7 @@ Or use `threading.local()` as in the previous example.
 ### Mistake: streaming + non-streaming on the same LLM concurrently
 
 ```python
-# ❌ Don't do this
+# Don't do this
 llm = LLM("model.gguf")
 
 # Thread A starts a stream
@@ -151,7 +153,7 @@ On CPU, the workers still share cores and memory bandwidth. Each `LLM` defaults 
 `AsyncLLM` wraps a single `LLM` plus an internal `asyncio.Lock`. Multiple coroutines can `await llm(...)` concurrently — they're serialized by the lock, not raised:
 
 ```python
-# ✅ Async server with one shared LLM behind AsyncLLM
+# Async server with one shared LLM behind AsyncLLM
 import asyncio
 from cyllama import AsyncLLM
 from fastapi import FastAPI
@@ -184,7 +186,7 @@ Key properties:
 If you have a synchronous LLM and want to call it from an async function without blocking the event loop, `asyncio.to_thread` is the right tool:
 
 ```python
-# ✅ Sync LLM, used from async via asyncio.to_thread
+# Sync LLM, used from async via asyncio.to_thread
 import asyncio
 from cyllama import LLM
 
@@ -206,7 +208,7 @@ This is the pattern `AsyncReActAgent.run` uses internally.
 For CPU-bound or GPU-bound parallelism beyond what one process can deliver, use `multiprocessing` or a process pool. Each process gets its own LLM:
 
 ```python
-# ✅ Process pool, one LLM per worker process
+# Process pool, one LLM per worker process
 from multiprocessing import Pool
 from cyllama import LLM
 
@@ -227,33 +229,25 @@ if __name__ == "__main__":
 
 Tradeoffs vs. thread-per-LLM: higher memory (each process has its own copy of model weights — can be mitigated with `mmap`), higher startup cost, but bypasses the GIL entirely and isolates crashes.
 
-## SqliteVectorStore: a different rule, same outcome
+## SqliteVectorStore: no runtime guard
 
-`SqliteVectorStore` is the one cyllama type with cross-thread protection that does NOT come from cyllama itself — it's inherited from stdlib `sqlite3`, which defaults to `check_same_thread=True`:
+`SqliteVectorStore` opens its connection with `check_same_thread=False`. `AsyncRAG` and `asyncio.to_thread` callers need this. A call from another thread works:
 
 ```python
-# ❌ Don't do this
 from cyllama.rag import SqliteVectorStore
 
 store = SqliteVectorStore(dimension=384, db_path="vectors.db")
 
 def worker():
-    store.search([0.1] * 384, k=5)  # raises sqlite3.ProgrammingError
+    store.search([0.1] * 384, k=5)  # works
 
 threading.Thread(target=worker).start()
 ```
 
-You'll get something like:
-
-```text
-sqlite3.ProgrammingError: SQLite objects created in a thread can only
-be used in that same thread.
-```
-
-**Fix:** open a separate `SqliteVectorStore` instance per thread on the same DB file. SQLite handles the cross-process file locking for you:
+cyllama does not guard the store against concurrent use. Two threads calling `add()` at once share one connection and one transaction. Serialize writes with your own lock, or open one instance per thread on the same DB file:
 
 ```python
-# ✅ One SqliteVectorStore instance per thread on the same DB file
+# One SqliteVectorStore instance per thread on the same DB file
 from cyllama.rag import SqliteVectorStore
 
 DB = "vectors.db"
@@ -266,7 +260,7 @@ def worker():
 threading.Thread(target=worker).start()
 ```
 
-Or, if all your workers are reading and you want a thread-pool pattern, give each worker its own long-lived `SqliteVectorStore` instance (analogous to the LLM `threading.local()` pattern above).
+SQLite's file locking coordinates the separate connections.
 
 ## Backend-specific caveats
 

@@ -117,7 +117,7 @@ Omit the argument to fall back to the defaults (`Embedder` over a local GGUF emb
 | `Embedder` | Generate vector embeddings from text |
 | `SqliteVectorStore` | SQLite-based vector storage with sqlite-vector (default backend; implements `VectorStoreProtocol`). `VectorStore` remains as a deprecated alias. |
 | `QdrantVectorStore` | Qdrant adapter for `VectorStoreProtocol` (optional: `pip install qdrant-client`). |
-| `SqliteVecStore` | [sqlite-vec](https://github.com/asg017/sqlite-vec) adapter for `VectorStoreProtocol` (optional: `pip install sqlite-vec`). Alternative to the vendored sqlite-vector extension; offers ANN (approximate nearest-neighbour) indexes. |
+| `SqliteVecStore` | [sqlite-vec](https://github.com/asg017/sqlite-vec) adapter for `VectorStoreProtocol` (optional: `pip install sqlite-vec`). Alternative to the vendored sqlite-vector extension. |
 | `ChromaVectorStore` | [Chroma](https://github.com/chroma-core/chroma) adapter for `VectorStoreProtocol` (optional: `pip install chromadb`). Ephemeral, on-disk or remote-server transports. |
 | `PgVectorStore` | [pgvector](https://github.com/pgvector/pgvector) adapter for `VectorStoreProtocol` (optional: `pip install "psycopg[binary]" pgvector`). Native JSONB metadata, every metric including `dot`, HNSW/IVFFlat indexes. Requires a PostgreSQL server. |
 | `HybridStore` | Combined FTS5 + vector search |
@@ -153,7 +153,7 @@ Omit the argument to fall back to the defaults (`Embedder` over a local GGUF emb
 
 cyllama uses llama.cpp embedding models in GGUF format. Recommended models:
 
-| Model | Dimension | Size | Notes |
+| Model | Dimension | Size (F32) | Notes |
 |-------|-----------|------|-------|
 | bge-small-en-v1.5 | 384 | ~130MB | Good quality/size balance |
 | bge-base-en-v1.5 | 768 | ~440MB | Higher quality |
@@ -165,10 +165,10 @@ cyllama uses llama.cpp embedding models in GGUF format. Recommended models:
 
 ```bash
 # Using huggingface-cli
-huggingface-cli download BAAI/bge-small-en-v1.5-gguf bge-small-en-v1.5-q8_0.gguf
+huggingface-cli download CompendiumLabs/bge-small-en-v1.5-gguf bge-small-en-v1.5-q8_0.gguf
 
 # Or directly with wget
-wget https://huggingface.co/BAAI/bge-small-en-v1.5-gguf/resolve/main/bge-small-en-v1.5-q8_0.gguf
+wget https://huggingface.co/CompendiumLabs/bge-small-en-v1.5-gguf/resolve/main/bge-small-en-v1.5-q8_0.gguf
 ```
 
 ## Serving Embeddings over HTTP

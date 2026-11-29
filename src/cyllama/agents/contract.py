@@ -759,7 +759,8 @@ def contract_assert(
     )
 
     if ctx:
-        ctx.handle_violation(violation)
+        # Under the assertion's own policy: ctx.handle_violation applied the agent's, ignoring the override.
+        ContractContext(policy=effective_policy, handler=ctx.handler, location=ctx.location).handle_violation(violation)
     else:
         # No context - use default behavior
         if effective_policy in (ContractPolicy.ENFORCE, ContractPolicy.QUICK_ENFORCE):
@@ -1329,6 +1330,7 @@ class ContractAgent(AgentProtocol):
                 events.append(event)
                 if event.type == EventType.ANSWER:
                     answer = event.content
+                    error = None  # an earlier ERROR was a tool failure the inner agent recovered from
                 elif event.type == EventType.ERROR:
                     error = event.content
 

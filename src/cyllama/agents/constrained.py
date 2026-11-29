@@ -61,42 +61,56 @@ class GrammarConstrainedLLM(LLM):
         Returns:
             Generated text constrained by the grammar
         """
-        config = config or self.config
+        # LLM's busy lock: concurrent use (e.g. an abandoned async run) raises instead of sharing the context
+        self._try_acquire_busy()
+        try:
+            config = config or self.config
+            # As in LLM.__call__: a cancel() from before this call does not carry over. A stale
+            # ctx.cancel aborted every later prefill, so each grammar generation after a cancel failed.
+            self._cancel_event.clear()
 
-        # Tokenize prompt
-        prompt_tokens = self.vocab.tokenize(prompt, add_special=config.add_bos, parse_special=config.parse_special)
-        n_prompt = len(prompt_tokens)
+            # Tokenize prompt
+            prompt_tokens = self.vocab.tokenize(prompt, add_special=config.add_bos, parse_special=config.parse_special)
+            n_prompt = len(prompt_tokens)
 
-        if self.verbose:
-            print(f"Prompt tokens: {n_prompt}")
-            print(f"Applying grammar constraint: {len(grammar)} chars")
+            if self.verbose:
+                print(f"Prompt tokens: {n_prompt}")
+                print(f"Applying grammar constraint: {len(grammar)} chars")
 
-        # Ensure context is ready
-        ctx = self._ensure_context(n_prompt, config)
+            # Ensure context is ready
+            ctx = self._ensure_context(n_prompt, config)
 
-        # Create sampler with grammar constraint
-        self._ensure_sampler_with_grammar(config, grammar, grammar_root)
-        sampler = self._sampler
-        assert sampler is not None
+            # Create sampler with grammar constraint
+            self._ensure_sampler_with_grammar(config, grammar, grammar_root)
+            sampler = self._sampler
+            assert sampler is not None
 
-        decode_prompt(ctx, prompt_tokens)
+            ctx.cancel = False
+            try:
+                decode_prompt(ctx, prompt_tokens)
+            except InterruptedError:
+                return ""  # cancel() during prefill aborted the decode
 
-        output_tokens = []
-        decoder = TokenDecoder(self.vocab)
-        # The grammar link accepts each sampled token itself; do not call sampler.accept().
-        for new_token_id in sample_tokens(ctx, sampler, self.vocab, n_prompt, config.max_tokens):
-            piece = decoder.decode(new_token_id)
-            if piece:
-                output_tokens.append(piece)
+            output_tokens = []
+            decoder = TokenDecoder(self.vocab)
+            # The grammar link accepts each sampled token itself; do not call sampler.accept().
+            for new_token_id in sample_tokens(
+                ctx, sampler, self.vocab, n_prompt, config.max_tokens, self._cancel_event.is_set
+            ):
+                piece = decoder.decode(new_token_id)
+                if piece:
+                    output_tokens.append(piece)
+                    if on_token:
+                        on_token(piece)
+
+            tail = decoder.flush()
+            if tail:
+                output_tokens.append(tail)
                 if on_token:
-                    on_token(piece)
-
-        tail = decoder.flush()
-        if tail:
-            output_tokens.append(tail)
-            if on_token:
-                on_token(tail)
-        return "".join(output_tokens)
+                    on_token(tail)
+            return "".join(output_tokens)
+        finally:
+            self._busy_lock.release()
 
     def _ensure_sampler_with_grammar(self, config: GenerationConfig, grammar: str, grammar_root: str) -> None:
         """Create a sampler for ``config`` whose first link is the grammar."""
@@ -476,6 +490,8 @@ Use tools when needed, then provide a helpful final answer based on the results.
                     yield AgentEvent(type=EventType.ERROR, content=error_msg)
                     return
 
+            except AgentTermination:
+                raise  # re-raised by the tool handler above; the catch-all below made it an "Unexpected error"
             except json.JSONDecodeError as e:
                 # This should not happen with grammar constraints, but handle it
                 self._metrics.error_count += 1

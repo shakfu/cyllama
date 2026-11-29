@@ -696,9 +696,8 @@ class WorkflowInvariant:
 class Workflow(Generic[StateT]):
     """A DAG-based agent workflow.
 
-    Phase 1 exposes the Layer-B (explicit StateGraph) API only. Phase 2
-    will add the Layer-C decorator API (``@flow.node`` /
-    ``@flow.route``) on top.
+    Two APIs build the same graph: Layer B (explicit ``add_node`` /
+    ``add_edge``) and Layer C (``@flow.node`` / ``@flow.route`` decorators).
 
     Args:
         state_schema: Optional ``TypedDict`` (or any subscriptable class)
@@ -1792,8 +1791,9 @@ class CompiledWorkflow(Generic[StateT]):
                 # Resolve outgoing edges for the just-completed nodes.
                 for node_name in ready:
                     for succ in self.static_edges.get(node_name, ()):
-                        if succ in completed:
-                            continue
+                        # Completed only when a cycle re-ran node_name: run succ again, as for a routed
+                        # target. Skipping it ended a loop such as gen -> check -> (route) gen after gen.
+                        completed.discard(succ)
                         active.add(succ)
                     if node_name in self.conditional_edges:
                         ce = self.conditional_edges[node_name]
@@ -2290,12 +2290,18 @@ class _StreamingAgentNodeBody:
         # state update value. Each event is published to the sink as
         # soon as it's produced.
         answer = ""
+        acted = False
         try:
             for ev in self._agent.stream(task):
                 self._publish(ev)
+                if ev.type == EventType.ACTION:
+                    acted = True
                 if ev.type == EventType.ANSWER:
                     answer = ev.content
         except Exception:
+            if acted:
+                # run() would repeat the tool calls the stream already made
+                raise
             # Stream-based path failed; fall back to ``run`` so the node
             # still produces an answer (and stream-incompatible agents
             # don't break the workflow). We surface the synchronous

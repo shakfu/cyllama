@@ -51,7 +51,7 @@ endif
 # =============================================================================
 # Primary targets
 # =============================================================================
-.PHONY: all build build-dynamic xcframework setup sync dev dev-abi3 lean reset remake
+.PHONY: all build build-dynamic xcframework setup sync dev dev-abi3 reset remake
 
 all: build
 

@@ -312,8 +312,9 @@ class TestCachedResponseMetadata:
             response1 = llm("Hello")
             response2 = llm("Hello")  # From cache
 
-            assert response1.finish_reason == "stop"
-            assert response2.finish_reason == "stop"
+            expected = "length" if response1.stats.generated_tokens >= 16 else "stop"
+            assert response1.finish_reason == expected
+            assert response2.finish_reason == expected
 
 
 class TestStreamingNotCached:

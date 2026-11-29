@@ -4,7 +4,7 @@ cyllama is a zero-dependency Python library for local AI inference. It provides 
 
 - **llama.cpp** - Large language model inference for text generation, chat, and embeddings
 
-- **whisper.cpp** - Automatic speech recognition (ASR) supporting 100+ languages
+- **whisper.cpp** - Automatic speech recognition (ASR) supporting 100 languages
 
 - **stable-diffusion.cpp** - Image and video generation from text prompts
 
@@ -16,15 +16,13 @@ Unlike other Python LLM libraries that require PyTorch, TensorFlow, or other hea
 
 ### High Performance
 
-By wrapping optimized C++ code with Cython (not Python bindings), cyllama achieves near-native performance:
+cyllama wraps the C++ libraries with Cython extension modules:
 
 - GPU acceleration via Metal (macOS), CUDA (NVIDIA), Vulkan (cross-platform)
 
 - Efficient memory management with KV caching
 
-- Batch processing for 3-10x throughput improvements
-
-- Speculative decoding for 2-3x faster generation
+- Batch processing of multiple prompts
 
 ### Pythonic API
 

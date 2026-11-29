@@ -1358,13 +1358,15 @@ class TestReducers:
         flow.add_node("a", a)
         flow.add_node("b", b)
         flow.add_edge("a", "b")
-        flow.add_conditional_edge("b", lambda s: "a", {"a": "a"})
+        flow.add_conditional_edge("b", lambda s: END if s["a"] >= 3 else "a", {"a": "a", END: END})
         flow.set_entry("a")
         result = flow.run()
-        # The cycle exhausts naturally; the run completes successfully
-        # WITHOUT a "written by both" error -- that's the point.
+        # The run completes successfully WITHOUT a "written by both"
+        # error -- that's the point. (It used to stop after the second
+        # "a" because "b" was never re-run; the router now ends it.)
         assert result.success
-        assert "a" in result.nodes_run
+        assert result.nodes_run == ["a", "b", "a", "b", "a", "b"]
+        assert result.state["a"] == 3
         # No multi-writer error in the captured events.
         for ev in result.events:
             err = ev.metadata.get("error") if hasattr(ev, "metadata") else None

@@ -1908,6 +1908,36 @@ cdef class SDSampleParams:
 # SDImageGenParams class
 # =============================================================================
 
+cdef SDImage _promote_gray(SDImage image):
+    """Gray to RGB, gray+alpha to RGBA, as sd-cli loads inputs.
+
+    stable-diffusion.cpp GGML_ABORTs on a 1- or 2-channel init/ref image.
+    """
+    cdef uint32_t c = image._image.channel
+    if image._image.data == NULL or (c != 1 and c != 2):
+        return image
+    cdef uint32_t oc = 3 if c == 1 else 4
+    cdef size_t n = <size_t>image._image.width * image._image.height
+    cdef SDImage out = SDImage()
+    out._image.data = <uint8_t*>malloc(n * oc)
+    if out._image.data == NULL:
+        raise MemoryError("Failed to allocate image data")
+    out._owns_data = True
+    out._image.width = image._image.width
+    out._image.height = image._image.height
+    out._image.channel = oc
+    cdef const uint8_t* src = image._image.data
+    cdef uint8_t* dst = out._image.data
+    cdef size_t i
+    for i in range(n):
+        dst[i * oc] = src[i * c]
+        dst[i * oc + 1] = src[i * c]
+        dst[i * oc + 2] = src[i * c]
+        if c == 2:
+            dst[i * oc + 3] = src[i * c + 1]
+    return out
+
+
 cdef list _sd_image_list(images):
     """Copy ``images`` into a new list, raising TypeError on a non-SDImage element."""
     if images is None:
@@ -1916,6 +1946,7 @@ cdef list _sd_image_list(images):
     for i, img in enumerate(out):
         if not isinstance(img, SDImage):
             raise TypeError(f"images[{i}] is {type(img).__name__}, expected SDImage")
+        out[i] = _promote_gray(img)
     return out
 
 
@@ -2141,7 +2172,8 @@ cdef class SDImageGenParams:
         self._params.sample_params = value._params
 
     def set_init_image(self, image: SDImage):
-        """Set the initial image for img2img."""
+        """Set the initial image for img2img. A gray image is expanded to RGB."""
+        image = _promote_gray(image)
         self._init_image = image
         self._params.init_image = image._image
 
@@ -2151,7 +2183,8 @@ cdef class SDImageGenParams:
         self._params.mask_image = image._image
 
     def set_control_image(self, image: SDImage, strength: float = 1.0):
-        """Set the control image for ControlNet."""
+        """Set the control image for ControlNet. A gray image is expanded to RGB, as sd-cli loads it."""
+        image = _promote_gray(image)
         self._control_image = image
         self._params.control_image = image._image
         self._params.control_strength = strength
@@ -3149,10 +3182,14 @@ cdef class SDContext:
 
         cdef sd_image_generation_result_t* result = NULL
         cdef bint ok = False
-        cdef sd_ctx_t* ctx_ptr = self._ctx
+        cdef sd_ctx_t* ctx_ptr = NULL
         cdef sd_img_gen_params_t* params_ptr = &params._params
         self._try_acquire_busy()
         try:
+            # read under the lock: a close() between the check above and here freed it
+            if self._ctx == NULL:
+                raise RuntimeError("Context not initialized")
+            ctx_ptr = self._ctx
             with nogil:
                 ok = generate_image(ctx_ptr, params_ptr, &result)
         finally:
@@ -3264,7 +3301,8 @@ cdef class SDContext:
                        clip_skip: int = -1,
                        eta: float = float('inf'),
                        moe_boundary: float = 0.875,
-                       vace_strength: float = 1.0) -> List[SDImage]:
+                       vace_strength: float = 1.0,
+                       flow_shift: float = float('inf')) -> List[SDImage]:
         """
         Generate video frames from a text prompt.
 
@@ -3286,6 +3324,7 @@ cdef class SDContext:
             eta: Eta parameter for samplers (inf = auto-resolve per method)
             moe_boundary: Mixture of Experts boundary
             vace_strength: VACE strength parameter
+            flow_shift: Flow shift for Wan models (inf = model default)
 
         Returns:
             List of SDImage objects representing video frames
@@ -3326,22 +3365,28 @@ cdef class SDContext:
         vid_params.sample_params.sample_steps = sample_steps
         vid_params.sample_params.guidance.txt_cfg = cfg_scale
         vid_params.sample_params.eta = eta
+        vid_params.sample_params.flow_shift = flow_shift
         vid_params.moe_boundary = moe_boundary
         vid_params.vace_strength = vace_strength
 
         # Set init/end images if provided
         if init_image is not None:
-            vid_params.init_image = init_image._image
+            init_image = _promote_gray(init_image)  # the local keeps a promoted copy alive
+            vid_params.init_image = (<SDImage>init_image)._image
         if end_image is not None:
-            vid_params.end_image = end_image._image
+            end_image = _promote_gray(end_image)
+            vid_params.end_image = (<SDImage>end_image)._image
 
         # Generate video
         cdef sd_video_generation_result_t* result = NULL
         cdef bint ok = False
-        cdef sd_ctx_t* ctx_ptr = self._ctx
+        cdef sd_ctx_t* ctx_ptr = NULL
         cdef sd_vid_gen_params_t* vid_params_ptr = &vid_params
         self._try_acquire_busy()
         try:
+            if self._ctx == NULL:
+                raise RuntimeError("Context not initialized")
+            ctx_ptr = self._ctx
             with nogil:
                 ok = generate_video(ctx_ptr, vid_params_ptr, &result)
         finally:
@@ -3491,6 +3536,8 @@ cdef class Upscaler:
     def _upscale_locked(self, SDImage image, int factor):
         if self._ctx == NULL:
             raise RuntimeError("Upscaler not initialized")
+        if not image.is_valid:
+            raise ValueError("Image has no valid data")
 
         if factor == 0:
             factor = self.upscale_factor
@@ -3665,6 +3712,9 @@ cdef class Adetailer:
             ad_ptr = self._ctx
             sd_ctx._try_acquire_busy()
             try:
+                if sd_ctx._ctx == NULL:
+                    raise RuntimeError("SDContext is closed")
+                sd_ptr = sd_ctx._ctx
                 with nogil:
                     ok = adetail_image(ad_ptr, sd_ptr, input_img, &ad_params,
                                        gen_ptr, &out)
@@ -4001,6 +4051,9 @@ def canny_preprocess(
     Returns:
         True if preprocessing successful
     """
+    if not image.is_valid:
+        # upstream GGML_ASSERTs on an empty image
+        raise ValueError("Image has no valid data")
     cdef bint success = preprocess_canny(
         image._image,
         high_threshold,

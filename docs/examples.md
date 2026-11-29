@@ -138,6 +138,7 @@ if __name__ == "__main__":
 
 from cyllama import LLM
 from cyllama.agents import ReActAgent, tool
+from simpleeval import simple_eval  # pip install simpleeval
 
 MODEL = "models/Llama-3.2-1B-Instruct-Q8_0.gguf"
 
@@ -145,7 +146,8 @@ MODEL = "models/Llama-3.2-1B-Instruct-Q8_0.gguf"
 def calculate(expression: str) -> str:
     """Evaluate a mathematical expression. Example: calculate('2 + 2')"""
     try:
-        result = eval(expression, {"__builtins__": {}}, {})
+        # eval() with empty __builtins__ is still escapable; never eval() model output
+        result = simple_eval(expression)
         return str(result)
     except Exception as e:
         return f"Error: {e}"

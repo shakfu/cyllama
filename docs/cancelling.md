@@ -195,7 +195,7 @@ with SDContext(params) as ctx:
 
 Limitations:
 
-- **No Ctrl-C.** `SDContext` has no `install_sigint_handler()` or `cancel_requested`. SIGINT during a main-thread `generate()` is lost: the call runs to completion and returns normally.
+- **No Ctrl-C.** `SDContext` has no `install_sigint_handler()` or `cancel_requested`. SIGINT during a main-thread `generate()` is deferred: the call runs to completion, then `KeyboardInterrupt` raises and the images are discarded.
 
 - **Cancellation raises `RuntimeError`.** `LLM` ends the stream and returns the partial output; `WhisperContext` raises `InterruptedError`; `SDContext` raises the same `RuntimeError("Image generation failed")` as a real failure.
 

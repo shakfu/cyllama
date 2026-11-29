@@ -590,7 +590,7 @@ def cmd_inpaint(args: argparse.Namespace) -> int:
     # Load mask
     print(f"Loading mask: {args.mask}")
     try:
-        mask_image = SDImage.load(args.mask)
+        mask_image = SDImage.load(args.mask, channels=1)  # sd-cli loads the mask as one channel
     except Exception as e:
         print(f"Error loading mask: {e}", file=sys.stderr)
         return 1
@@ -637,6 +637,7 @@ def cmd_inpaint(args: argparse.Namespace) -> int:
             strength=args.strength,
             clip_skip=args.clip_skip,
             eta=args.eta,
+            slg_scale=args.slg_scale,  # parsed by add_common_guidance_args and dropped here
             flow_shift=args.flow_shift if getattr(args, "flow_shift", None) is not None else float("inf"),
             vae_tiling=args.vae_tiling,
             **vae_tile_kwargs(args),
@@ -807,6 +808,7 @@ def cmd_video(args: argparse.Namespace) -> int:
             end_image=end_image,
             eta=args.eta,
             moe_boundary=args.moe_boundary,
+            flow_shift=args.flow_shift if args.flow_shift is not None else float("inf"),
         )
     except RuntimeError as e:
         print(f"\nError: {e}", file=sys.stderr)

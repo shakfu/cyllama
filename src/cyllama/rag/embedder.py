@@ -51,7 +51,7 @@ class _LRUCache:
     estimated memory footprint exceeds ``max_memory_bytes`` (if set).
 
     Uses OrderedDict to maintain insertion order and evict oldest entries.
-    Thread-safe for single-threaded use (typical for embedding workloads).
+    Not thread-safe: it has no lock, and Embedder touches it only under its busy guard.
     """
 
     def __init__(self, maxsize: int, max_memory_bytes: int = 0):

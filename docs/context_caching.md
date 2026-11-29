@@ -21,7 +21,7 @@ config = GenerationConfig(max_tokens=100)
 # First call creates a context
 response1 = llm("Hello", config=config)
 
-# Second call reuses the same context (KV cache is cleared)
+# Second call reuses the same context (shared prompt prefix kept in the KV cache)
 response2 = llm("Hi there", config=config)
 
 # Context is recreated only if a larger size is needed
@@ -39,9 +39,14 @@ A new context is created when:
 
 3. After calling `reset_context()` explicitly
 
-### KV Cache Clearing
+### KV Cache Reuse
 
-When a context is reused, the KV cache is automatically cleared via `kv_cache_clear()`. This ensures each generation starts with a clean state while avoiding the overhead of context recreation.
+When a context is reused, `LLM` keeps the KV entries for the longest prefix the new prompt shares with the cached tokens. It decodes only the rest of the prompt. A chat turn or agent step that extends the previous prompt skips most of the prefill.
+
+The whole KV cache is cleared with `kv_cache_clear()` when:
+
+- the prompts share no prefix, or
+- the model cannot trim its cache (recurrent models).
 
 ## Resource Management
 
@@ -209,10 +214,10 @@ llm.close()
 
 ## Comparison with Previous Behavior
 
-| Aspect | Before v0.1.14 | v0.1.14+ |
+| Aspect | Before v0.1.14 | Current |
 |--------|---------------|----------|
 | Context per generation | New context created | Reused when size permits |
-| KV cache management | Discarded with context | Cleared via `kv_cache_clear()` |
+| KV cache management | Discarded with context | Shared prompt prefix kept; rest cleared |
 | Resource cleanup | Implicit (GC) | Explicit `close()` + context manager |
 | Memory efficiency | Lower | Higher |
 | Generation latency | Higher (allocation) | Lower (reuse) |

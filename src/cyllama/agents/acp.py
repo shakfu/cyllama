@@ -245,6 +245,7 @@ class ACPAgent:
 
         # Current processing state
         self._current_session_id: Optional[str] = None
+        self._current_session: Optional[Session] = None  # the prompt turn's copy, saved when the turn ends
         self._current_tool_call_id: Optional[str] = None
         self._cancelled = False
 
@@ -557,7 +558,8 @@ class ACPAgent:
         if not self._server or not self._current_session_id:
             return True  # Allow if not in ACP context
 
-        session = self._session_store.load(self._current_session_id)
+        # The turn's own copy: a file or sqlite store loads a new object, which the turn's final save overwrote
+        session = self._current_session or self._session_store.load(self._current_session_id)
         if session:
             perm = session.get_permission(tool_name)
             if perm:
@@ -656,8 +658,12 @@ class ACPAgent:
         for config in _mcp_configs(servers):
             if self._mcp_client is None:
                 self._mcp_client = McpClient([])
+            known = self._mcp_client._servers
+            if config in known and config.name in self._mcp_client._connections:
+                continue  # each session/new names the same servers; respawning them leaked processes
             try:
-                self._mcp_client.add_server(config)
+                if config not in known:
+                    self._mcp_client.add_server(config)
                 self._mcp_client._connect_server(config)
                 self._mcp_client._connected = True
             except Exception as e:
@@ -732,11 +738,13 @@ class ACPAgent:
         self._session_store.save(session)
 
         self._current_session_id = session_id
+        self._current_session = session
         self._cancelled = False
         try:
             stop_reason = self._process_prompt(session, task)
         finally:
             self._current_session_id = None
+            self._current_session = None
             self._current_tool_call_id = None
 
         return {"stopReason": stop_reason.value}

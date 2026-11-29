@@ -731,7 +731,8 @@ def rag_as_tool(
         from cyllama.rag import RAG
         from cyllama.agents import ReActAgent, rag_as_tool
 
-        kb = RAG.from_documents([...])  # or load existing
+        kb = RAG(embedding_model="embed.gguf", generation_model="llm.gguf")
+        kb.add_documents(["docs/guide.md"])
         search = rag_as_tool(kb, description="Search the project docs.")
         agent = ReActAgent(llm=llm, tools=[search])
     """

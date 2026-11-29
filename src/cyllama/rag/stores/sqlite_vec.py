@@ -265,6 +265,8 @@ class SqliteVecStore(VectorStoreProtocol):
             ("metric", self.metric),
             ("vector_type", self.vector_type),
         ):
+            if stored.get(key) == value:
+                continue  # an unconditional write made every open a write transaction
             self.conn.execute(
                 f"INSERT OR REPLACE INTO {self.meta_table} (key, value) VALUES (?, ?)",
                 (key, value),

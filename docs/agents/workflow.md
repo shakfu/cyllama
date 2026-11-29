@@ -125,7 +125,7 @@ flow = Workflow(ResearchState)
 
 The state class is the workflow's I/O contract:
 
-- Initial state passed to `run()` must satisfy the schema (any required keys; mypy can check this if the user enables type checking).
+- Initial state passed to `run()` should satisfy the schema. The runtime does not check it; mypy can.
 
 - Each node returns a `dict` containing a subset of state keys.
 
@@ -246,7 +246,7 @@ class Workflow(Generic[StateT]):
     # Visualization
     def to_mermaid(self) -> str: ...
     def to_dot(self) -> str: ...
-    def dry_run(self, **initial_state) -> "DryRunPlan": ...
+    def dry_run(self) -> "DryRunPlan": ...
 ```
 
 `run()` is a thin sync wrapper over `arun()` (uses `asyncio.run`). Calling `run()` or `stream()` on an uncompiled workflow lazily compiles first; the compile step is idempotent.
@@ -259,7 +259,7 @@ A Layer-B node has the signature:
 def node(state: StateT) -> dict: ...
 ```
 
-It returns a `dict` whose keys are state keys to update. Returning `{}` is valid (no state change). Returning a key not in the schema is a runtime error (unless `state_schema=None`).
+It returns a `dict` whose keys are state keys to update. Returning `{}` is valid (no state change). The runtime does not check keys against the schema.
 
 `async def` nodes are supported and awaited; sync nodes run on `asyncio.to_thread` so the event loop isn't blocked.
 
@@ -302,8 +302,6 @@ If `set_exit` is never called, all sink nodes (nodes with no outgoing edges) are
 - Entry node is set.
 
 - Graph (over static edges) is acyclic — topological sort succeeds. Conditional edges *can* create cycles (a router could route back to an earlier node), but the cycle bound is the workflow's configurable `max_steps` (default 100); see §7.5.
-
-- All node return types (declared via type hints when available) match the state schema field types.
 
 Compilation is the only failure mode for definition errors — runtime errors are different (§9).
 
@@ -636,9 +634,7 @@ Raised by `Workflow.compile()`:
 
 - Cycle in static-edge graph.
 
-- Node return type incompatible with state schema field type.
-
-- Conditional edge target node has only conditional incoming edges (over-specified).
+- `edge_map` value that is neither a registered node nor `END`.
 
 - A node has both static outgoing and conditional outgoing edges (mixed routing; ambiguous).
 

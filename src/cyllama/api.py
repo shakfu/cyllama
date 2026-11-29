@@ -62,6 +62,7 @@ from typing import (
 
 if TYPE_CHECKING:
     from .agents.mcp import McpClient, McpResource, McpTool
+import dataclasses
 from dataclasses import dataclass, field
 import logging
 import time
@@ -657,6 +658,7 @@ class LLM:
         self.verbose = verbose
         self._closed = False
         self._last_stream_stats: Optional[GenerationStats] = None
+        self._last_finish_reason = "stop"  # of the last _generate_stream: "stop" or "length"
 
         # Concurrent-use guard for the underlying llama.cpp context.
         # llama_context is not thread-safe and we release the GIL during
@@ -1148,6 +1150,7 @@ class LLM:
 
         start_time = time.time()
         self._last_stream_stats = None
+        self._last_finish_reason = "stop"
         chunks = list(self._generate_stream(prompt, config, on_token))
         text = "".join(chunks)
         total_time = time.time() - start_time
@@ -1167,7 +1170,7 @@ class LLM:
             tokens_per_second=n_generated / total_time if total_time > 0 else 0.0,
         )
 
-        response = Response(text=text, stats=stats, finish_reason="stop", model=self.model_path)
+        response = Response(text=text, stats=stats, finish_reason=self._last_finish_reason, model=self.model_path)
 
         # Store in cache if enabled
         if cache_key is not None and cache is not None:
@@ -1190,6 +1193,7 @@ class LLM:
         # Reset cancellation state at the start of each generation. A stale
         # ``cancel()`` from before this call does not carry over.
         self._cancel_event.clear()
+        self._last_finish_reason = "stop"
 
         start_time = time.time()
 
@@ -1236,11 +1240,14 @@ class LLM:
         max_stop_len = max(len(s) for s in config.stop_sequences) if config.stop_sequences else 0
 
         decoder = TokenDecoder(self.vocab)
+        n_sampled = 0
+        stopped = False
 
         # sample_tokens decodes each token and appends it to self._ctx_tokens.
         for new_token_id in sample_tokens(
             ctx, sampler, self.vocab, n_prompt, config.max_tokens, self._cancel_event.is_set, self._ctx_tokens
         ):
+            n_sampled += 1
             piece = decoder.decode(new_token_id)
 
             # Handle stop sequences
@@ -1261,6 +1268,7 @@ class LLM:
                     # Clear buffers to prevent flush at end
                     stop_buffer = ""
                     decoder.reset()
+                    stopped = True
                     break
 
                 # No stop found yet - yield text that can't be part of a stop sequence
@@ -1281,6 +1289,11 @@ class LLM:
                 yield piece
 
             n_generated += 1
+
+        # sample_tokens ran out of max_tokens, or of context: it returns after a
+        # token it cannot decode, so n_prompt + n_sampled then exceeds n_ctx.
+        if not stopped and (n_sampled >= config.max_tokens or n_prompt + n_sampled > ctx.n_ctx):
+            self._last_finish_reason = "length"
 
         # Flush remaining buffer (no stop sequence found). A character cut off
         # by max_tokens or cancel flushes as U+FFFD.
@@ -1382,6 +1395,8 @@ class LLM:
         # delegates to __call__, which holds the lock. Acquiring twice
         # would deadlock since the lock is non-reentrant.
         prompt = self._apply_template(messages, template)
+        if (config or self.config).add_bos:
+            prompt = _strip_leading_bos(self.model, prompt)
         return self(prompt, config=config, stream=stream)
 
     def _apply_template(
@@ -1798,17 +1813,16 @@ def complete(
         >>>     max_tokens=100
         >>> )
     """
-    # Merge config with kwargs
-    if config is None:
-        config = GenerationConfig(**kwargs)
-    else:
-        # Override config with kwargs
-        for key, value in kwargs.items():
-            if hasattr(config, key):
-                setattr(config, key, value)
-
-    with LLM(model_path, config=config, verbose=verbose) as llm:
+    with LLM(model_path, config=_merge_config(config, kwargs), verbose=verbose) as llm:
         return llm(prompt, stream=stream)
+
+
+def _merge_config(config: Optional[GenerationConfig], kwargs: Dict[str, Any]) -> GenerationConfig:
+    """``config`` with ``kwargs`` applied, on a copy: the caller's config is not modified."""
+    if config is None:
+        return GenerationConfig(**kwargs)
+    names = {f.name for f in dataclasses.fields(config)}
+    return dataclasses.replace(config, **{k: v for k, v in kwargs.items() if k in names})
 
 
 def chat(
@@ -1852,8 +1866,9 @@ def chat(
         >>> # With explicit template
         >>> response = chat(messages, model_path="models/llama.gguf", template="chatml")
     """
-    prompt = apply_chat_template(messages, model_path, template, verbose=verbose)
-    return complete(prompt, model_path, config, stream, verbose=verbose, **kwargs)
+    # LLM.chat drops the template's BOS when tokenization adds one; a rendered prompt passed to complete() had two.
+    with LLM(model_path, config=_merge_config(config, kwargs), verbose=verbose) as llm:
+        return llm.chat(messages, stream=stream, template=template)
 
 
 def apply_chat_template(
@@ -2029,6 +2044,16 @@ def _compile_chat_template(template_str: str) -> Any:
     env.globals["raise_exception"] = raise_exception
     env.globals["strftime_now"] = strftime_now
     return env.from_string(template_str)
+
+
+def _strip_leading_bos(model: LlamaModel, prompt: str) -> str:
+    """Drop a BOS the chat template wrote when tokenization adds one, as llama.cpp's common_chat does."""
+    vocab = model.get_vocab()
+    if vocab.get_add_bos() and vocab.token_bos() >= 0:
+        bos = vocab.token_to_piece(vocab.token_bos(), special=True)
+        if bos and prompt.startswith(bos):
+            return prompt[len(bos) :]
+    return prompt
 
 
 def _common_prefix_len(a: List[int], b: List[int], limit: int) -> int:

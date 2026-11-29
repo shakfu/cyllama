@@ -273,8 +273,11 @@ class BatchGenerator:
             for i, tokens in enumerate(tokenized_prompts):
                 print(f"  Prompt {i}: {len(tokens)} tokens")
 
-        # The same chain LLM builds; penalties, DRY and mirostat were ignored here.
-        sampler = build_sampler(self.vocab, config, self.n_ctx)
+        # One chain per sequence: penalty, DRY and mirostat state is per-sequence history.
+        samplers = [build_sampler(self.vocab, config, self.n_ctx) for _ in prompts]
+
+        # Each call starts from an empty memory; positions restart at 0 for every seq_id.
+        self.ctx.kv_cache_clear()
 
         # Process prompts in batch (use pooling if enabled)
         if self.use_pooling:
@@ -283,56 +286,48 @@ class BatchGenerator:
             batch = LlamaBatch(n_tokens=self.batch_size, embd=0, n_seq_max=self.n_seq_max)
         # Bytes, decoded once at the end: a multi-byte character can span tokens.
         responses = [b""] * len(prompts)
-        active_sequences = set(range(len(prompts)))
-        seq_positions = {i: 0 for i in range(len(prompts))}
+        next_token = {}
+        out_idx = {}  # seq_id -> batch index of its output in the batch being filled
+
+        def flush():
+            # Decode the batch and sample every sequence that requested an output in it.
+            if batch.n_tokens == 0:
+                return
+            self.ctx.decode(batch)
+            for seq_id, idx in out_idx.items():
+                next_token[seq_id] = samplers[seq_id].sample(self.ctx, idx)
+            out_idx.clear()
+            batch.clear()
+
+        def add(token, pos, seq_id, output):
+            # The batch holds at most n_batch tokens, which llama_decode requires.
+            if batch.n_tokens >= self.batch_size:
+                flush()
+            if output:
+                out_idx[seq_id] = batch.n_tokens
+            batch.add(token, pos, [seq_id], output)
 
         try:
-            # Add all prompt tokens to batch, tracking batch index for each sequence's logits
-            seq_logits_idx = {}
-            batch_idx = 0
             for seq_id, tokens in enumerate(tokenized_prompts):
                 for i, token in enumerate(tokens):
-                    is_last = i == len(tokens) - 1
-                    batch.add(token, i, [seq_id], is_last)  # Use add() with positional args
-                    if is_last:
-                        # Remember the batch index where this sequence's logits will be
-                        seq_logits_idx[seq_id] = batch_idx
-                    batch_idx += 1
-                seq_positions[seq_id] = len(tokens)
+                    add(token, i, seq_id, i == len(tokens) - 1)
+            flush()
 
-            # Decode initial batch
-            self.ctx.decode(batch)
-
-            # Generate tokens for each sequence
-            for _ in range(config.max_tokens):
-                if not active_sequences:
-                    break
-
-                batch.clear()
-
-                # Sample next token for each active sequence using previous logits
-                batch_idx = 0
+            active_sequences = [i for i, tokens in enumerate(tokenized_prompts) if tokens]
+            seq_positions = [len(tokens) for tokens in tokenized_prompts]
+            for step in range(config.max_tokens):
                 for seq_id in list(active_sequences):
-                    # Sample token using the batch index from last decode
-                    logits_idx = seq_logits_idx[seq_id]
-                    new_token = sampler.sample(self.ctx, logits_idx)
-
-                    # Check for end of generation
+                    new_token = next_token[seq_id]
                     if self.vocab.is_eog(new_token):
                         active_sequences.remove(seq_id)
                         continue
-
                     responses[seq_id] += self.vocab.token_to_bytes(new_token, special=True)
-
-                    # Add to batch for next iteration and remember new logits index
-                    batch.add(new_token, seq_positions[seq_id], [seq_id], True)
-                    seq_logits_idx[seq_id] = batch_idx
-                    batch_idx += 1
-                    seq_positions[seq_id] += 1
-
-                # Decode batch if not empty
-                if batch.n_tokens > 0:
-                    self.ctx.decode(batch)
+                    if step + 1 < config.max_tokens:
+                        add(new_token, seq_positions[seq_id], seq_id, True)
+                        seq_positions[seq_id] += 1
+                if not active_sequences:
+                    break
+                flush()
         finally:
             # Always return the batch to the pool, including on exceptions
             # raised by decode/sample mid-loop. Otherwise the pool slot leaks

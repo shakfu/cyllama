@@ -116,7 +116,6 @@ __all__ = [
     "CacheInfo",
     # VectorStore
     "SqliteVectorStore",
-    "VectorStore",  # backwards-compat alias for SqliteVectorStore
     "VectorStoreError",
     "VectorStoreProtocol",
     "QdrantVectorStore",  # lazy-imported; requires qdrant-client

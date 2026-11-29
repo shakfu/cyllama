@@ -514,7 +514,10 @@ class Chat:
 
         Returns (response, prompt_tps, gen_tps) or None on error.
         """
-        prompt = self._apply_template(self.messages, add_assistant_msg=True)
+        from ..api import _strip_leading_bos
+
+        # generate() tokenizes with add_special; a BOS the template wrote would be doubled.
+        prompt = _strip_leading_bos(self.model, self._apply_template(self.messages, add_assistant_msg=True))
 
         prompt_tokens_before = self.total_prompt_tokens
         gen_tokens_before = self.total_generated_tokens

@@ -876,7 +876,7 @@ cdef class MtmdContext:
 
         return embeddings
 
-    def eval_chunks(self, LlamaContext llama_ctx, MtmdInputChunks chunks, n_past: int = 0,
+    def eval_chunks(self, LlamaContext llama_ctx, MtmdInputChunks chunks not None, n_past: int = 0,
                     seq_id: int = 0, n_batch: Optional[int] = None, logits_last: bool = True) -> int:
         """Evaluate chunks using helper function.
 
@@ -901,6 +901,9 @@ cdef class MtmdContext:
             n_batch = llama.llama_n_batch(llama_ctx.ptr)
         if n_batch <= 0:
             raise ValueError("n_batch must be positive")
+        # the helper decodes text in batches of n_batch; llama_decode asserts the context's n_batch
+        if n_batch > llama.llama_n_batch(llama_ctx.ptr):
+            raise ValueError(f"n_batch={n_batch} exceeds the context's n_batch={llama.llama_n_batch(llama_ctx.ptr)}")
         self._check_non_causal_fit(llama_ctx, chunks, n_batch)
 
         cdef llama_context* ctx_ptr = llama_ctx.ptr
@@ -997,7 +1000,7 @@ cdef class MtmdBatch:
             mtmd_batch_free(self._batch)
             self._batch = NULL
 
-    def add_chunk(self, MtmdInputChunk chunk) -> None:
+    def add_chunk(self, MtmdInputChunk chunk not None) -> None:
         """Add a media chunk to the batch.
 
         Text chunks are rejected -- they need no projector pass.
@@ -1047,7 +1050,7 @@ cdef class MtmdBatch:
         if result != 0:
             raise RuntimeError(f"Batch encoding failed with error code: {result}")
 
-    def get_output_embd(self, MtmdInputChunk chunk, n_embd: int) -> List[List[float]]:
+    def get_output_embd(self, MtmdInputChunk chunk not None, n_embd: int) -> List[List[float]]:
         """Embeddings produced for ``chunk`` by the last :meth:`encode`.
 
         Args:
@@ -1444,6 +1447,9 @@ cdef class MtmdAudioGenerator:
         self._check_open()
         if n_batch <= 0:
             raise ValueError("n_batch must be positive")
+        # the prompt is decoded n_batch tokens at a time; llama.cpp asserts the context's n_batch
+        if <uint32_t>n_batch > llama.llama_n_batch(self._lctx):
+            raise ValueError(f"n_batch={n_batch} exceeds the context's n_batch={llama.llama_n_batch(self._lctx)}")
         cdef int32_t result
         with nogil:
             result = mtmd_helper_gen_audio_step_prompt(self._gen, n_batch)

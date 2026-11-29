@@ -2,7 +2,7 @@
 
 Cyllama wraps [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) to provide image and video generation capabilities in Python.
 
-**Note**: Build with `WITH_STABLEDIFFUSION=1` to enable this module. By default, stable-diffusion.cpp shares llama.cpp's ggml, so every extension runs the same ggml version. To link SD's own vendored ggml instead, set `SD_USE_VENDORED_GGML=1`; see [Stable Diffusion ggml selection](build_backends.md#stable-diffusion-ggml-selection).
+**Note**: This module is built by default; set `WITH_STABLEDIFFUSION=0` to skip it. By default, stable-diffusion.cpp shares llama.cpp's ggml, so every extension runs the same ggml version. To link SD's own vendored ggml instead, set `SD_USE_VENDORED_GGML=1`; see [Stable Diffusion ggml selection](build_backends.md#stable-diffusion-ggml-selection).
 
 ## Overview
 
@@ -16,7 +16,7 @@ The stable diffusion module provides Python bindings to stable-diffusion.cpp, en
 
 - ControlNet guided generation
 
-- Video generation (with compatible models like Wan, CogVideoX)
+- Video generation (with compatible models like Wan 2.x)
 
 - ESRGAN image upscaling
 
@@ -573,9 +573,9 @@ def log_cb(level: LogLevel, text: str):
 set_log_callback(log_cb)
 
 # Progress callback
-def progress_cb(step: int, steps: int, time_ms: float):
+def progress_cb(step: int, steps: int, time_s: float):
     pct = (step / steps) * 100 if steps > 0 else 0
-    print(f'Step {step}/{steps} ({pct:.1f}%) - {time_ms:.2f}s')
+    print(f'Step {step}/{steps} ({pct:.1f}%) - {time_s:.2f}s')
 
 set_progress_callback(progress_cb)
 
@@ -865,8 +865,8 @@ python -m cyllama.sd info
 | SDXL | sdxl-base, sdxl-turbo | Use cfg_scale=1.0, steps=1-4 for turbo |
 | SD3/SD3.5 | sd3-medium, sd3.5-large | May need T5-XXL encoder |
 | FLUX | flux.1-dev, flux.1-schnell | Needs clip_l + t5xxl or llm |
-| FLUX2 | flux2-* | Uses LLM encoder (Qwen) |
-| Wan/CogVideoX | wan-2.1, cogvideox | Video generation |
+| FLUX2 | flux2-* | Uses an LLM text encoder (`--llm`) |
+| Wan | wan-2.1, wan-2.2 | Video generation |
 | LoRA | *.safetensors | Load via `SDImageGenParams.set_loras()` |
 | ControlNet | control_* | Use with control images |
 | ESRGAN | esrgan-x4 | Upscaling only |

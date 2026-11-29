@@ -293,7 +293,7 @@ class RAG:
         they re-launch a CLI session against an existing ``--db PATH``.
 
         If a file's content hash differs from a previously-indexed
-        source with the same basename, ``ValueError`` is raised --
+        source with the same resolved path, ``ValueError`` is raised --
         this catches "I edited the file but kept the name" where
         appending would silently produce two versions in the index.
         The caller should rename the file or use ``--rebuild`` in

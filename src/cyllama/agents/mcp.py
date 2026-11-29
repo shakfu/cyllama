@@ -20,6 +20,8 @@ import urllib.request
 
 from .tools import Tool
 from .jsonrpc import (
+    ErrorCode,
+    JsonRpcError,
     JsonRpcRequest,
     JsonRpcResponse,
     parse_message,
@@ -34,6 +36,8 @@ DEFAULT_SHUTDOWN_TIMEOUT = 5.0
 
 # Largest HTTP response body or stdout line accepted from an MCP server.
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
+# Cap on pages fetched from one paginated */list call; a server repeating a cursor would loop forever.
+MAX_LIST_PAGES = 100
 
 # Environment variables a stdio server inherits unless inherit_env is set;
 # the rest of the parent environment (API keys, tokens) stays out of it.
@@ -375,7 +379,10 @@ class McpStdioConnection(McpConnectionProtocol):
                 continue
             msg = parse_message(line.strip())
             if not isinstance(msg, JsonRpcResponse):
-                logger.debug("MCP server '%s' sent a non-response message, ignoring", self._config.name)
+                if not msg.is_notification:
+                    self._answer_server_request(msg)
+                else:
+                    logger.debug("MCP server '%s' sent a notification, ignoring", self._config.name)
                 continue
             if msg.id != request_id:
                 logger.debug(
@@ -386,6 +393,21 @@ class McpStdioConnection(McpConnectionProtocol):
                 )
                 continue
             return msg
+
+    def _answer_server_request(self, request: JsonRpcRequest) -> None:
+        """Reply to a server-to-client request; the caller holds _read_lock.
+
+        The spec requires a reply to every request (``ping`` gets ``{}``). Unanswered, a
+        server waits on it. No other client feature is implemented, so the rest get -32601.
+        """
+        if request.method == "ping":
+            reply = JsonRpcResponse(id=request.id, result={})
+        else:
+            error = JsonRpcError(code=ErrorCode.METHOD_NOT_FOUND, message=f"Method not found: {request.method}")
+            reply = JsonRpcResponse(id=request.id, error=error)
+        assert self._process is not None and self._process.stdin is not None
+        self._process.stdin.write(serialize_message(reply) + "\n")
+        self._process.stdin.flush()
 
     def send_notification(self, method: str, params: Optional[Dict[str, Any]] = None) -> None:
         """Send a notification (no response expected)."""
@@ -545,11 +567,15 @@ class McpClient:
         else:
             raise ValueError(f"Unsupported transport: {config.transport}")
 
+        # Reconnecting a name replaced its connection without stopping it, leaking the server process.
+        self._drop_server(config.name)
         conn.connect()
+        try:
+            self._initialize_connection(config.name, conn)  # MCP handshake
+        except BaseException:
+            conn.disconnect()
+            raise
         self._connections[config.name] = conn
-
-        # Initialize the connection (MCP handshake)
-        self._initialize_connection(config.name, conn)
 
         # Discover tools
         self._discover_tools(config.name, conn)
@@ -557,15 +583,39 @@ class McpClient:
         # Discover resources
         self._discover_resources(config.name, conn)
 
+    def _drop_server(self, name: str) -> None:
+        """Disconnect the server ``name`` if connected, and forget its tools and resources."""
+        old = self._connections.pop(name, None)
+        if old is None:
+            return
+        self._tools = {k: t for k, t in self._tools.items() if t.server_name != name}
+        self._resources = {k: r for k, r in self._resources.items() if r.server_name != name}
+        try:
+            old.disconnect()
+        except Exception as e:
+            logger.error("Error disconnecting from '%s': %s", name, e)
+
+    def _list_all(self, conn: McpConnection, method: str, key: str) -> List[Dict[str, Any]]:
+        """Every item of a paginated ``*/list`` result, following ``nextCursor``."""
+        items: List[Dict[str, Any]] = []
+        cursor = None
+        for _ in range(MAX_LIST_PAGES):
+            result = conn.send_request(method, {"cursor": cursor} if cursor else None) or {}
+            items.extend(result.get(key, []))
+            cursor = result.get("nextCursor")
+            if not cursor:
+                return items
+        logger.warning("%s: stopped after %d pages", method, MAX_LIST_PAGES)
+        return items
+
     def _initialize_connection(self, name: str, conn: McpConnection) -> None:
         """Perform MCP initialization handshake."""
         result = conn.send_request(
             "initialize",
             {
                 "protocolVersion": "2024-11-05",
-                "capabilities": {
-                    "roots": {"listChanged": False},
-                },
+                # No client features: declaring roots obliged us to answer roots/list, which we cannot.
+                "capabilities": {},
                 "clientInfo": {"name": "cyllama", "version": "0.1.10"},
             },
         )
@@ -577,8 +627,7 @@ class McpClient:
     def _discover_tools(self, name: str, conn: McpConnection) -> None:
         """Discover tools from an MCP server."""
         try:
-            result = conn.send_request("tools/list")
-            tools = result.get("tools", [])
+            tools = self._list_all(conn, "tools/list", "tools")
 
             for tool_def in tools:
                 tool = McpTool(
@@ -599,8 +648,7 @@ class McpClient:
     def _discover_resources(self, name: str, conn: McpConnection) -> None:
         """Discover resources from an MCP server."""
         try:
-            result = conn.send_request("resources/list")
-            resources = result.get("resources", [])
+            resources = self._list_all(conn, "resources/list", "resources")
 
             for res_def in resources:
                 resource = McpResource(
@@ -668,10 +716,10 @@ class McpClient:
         if not content:
             return None
 
-        # Return text content if available
-        for item in content:
-            if item.get("type") == "text":
-                return item.get("text", "")
+        # All text items: returning the first dropped the rest of a multi-part result
+        texts = [str(i.get("text", "")) for i in content if isinstance(i, dict) and i.get("type") == "text"]
+        if texts:
+            return "\n".join(texts)
 
         # Return first content item's data
         return content[0]

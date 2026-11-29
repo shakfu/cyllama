@@ -7,6 +7,7 @@ plain text, Markdown, JSON, and optionally PDF (via a pluggable backend system).
 from __future__ import annotations
 
 import json
+import re
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, ClassVar, Iterable, Iterator, NamedTuple
@@ -174,6 +175,11 @@ class TextLoader(BaseLoader):
         ]
 
 
+# Frontmatter delimiters are whole "---" lines. Splitting on the substring "---"
+# cut at "A---B" in a value or at a "-----" rule, and the rest leaked into the body.
+_FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)^---[ \t]*(?:\r?\n|\Z)", re.DOTALL | re.MULTILINE)
+
+
 class MarkdownLoader(TextLoader):
     """Load Markdown files.
 
@@ -219,17 +225,16 @@ class MarkdownLoader(TextLoader):
         metadata["filetype"] = "markdown"
 
         # Handle frontmatter
-        if text.startswith("---"):
-            parts = text.split("---", 2)
-            if len(parts) >= 3:
-                frontmatter_text = parts[1].strip()
+        match = _FRONTMATTER_RE.match(text)
+        if match:
+            frontmatter_text = match.group(1).strip()
 
-                if self.parse_frontmatter:
-                    frontmatter = self._parse_yaml_frontmatter(frontmatter_text)
-                    metadata.update(frontmatter)
+            if self.parse_frontmatter:
+                frontmatter = self._parse_yaml_frontmatter(frontmatter_text)
+                metadata.update(frontmatter)
 
-                if self.strip_frontmatter:
-                    text = parts[2].strip()
+            if self.strip_frontmatter:
+                text = text[match.end() :].strip()
 
         return [
             Document(

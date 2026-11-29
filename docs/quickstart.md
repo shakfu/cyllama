@@ -114,11 +114,12 @@ Build tool-using AI agents:
 ```python
 from cyllama import LLM
 from cyllama.agents import ReActAgent, tool
+from simpleeval import simple_eval  # pip install simpleeval
 
 @tool
 def calculate(expression: str) -> str:
     """Evaluate a math expression."""
-    return str(eval(expression))
+    return str(simple_eval(expression))  # never eval() model output
 
 llm = LLM("models/Llama-3.2-1B-Instruct-Q8_0.gguf")
 agent = ReActAgent(llm=llm, tools=[calculate])

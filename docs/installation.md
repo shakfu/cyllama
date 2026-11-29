@@ -52,6 +52,8 @@ pip install --pre cyllama-sycl     # Intel GPU (oneAPI SYCL 2025.3)
 pip install --pre cyllama-vulkan   # Cross-platform GPU (Vulkan)
 ```
 
+Linux GPU wheels are tagged `manylinux_2_35` and require glibc >= 2.35.
+
 All GPU variants install the same `cyllama` Python package -- only the compiled backend differs. Install one at a time (they replace each other). GPU variants require the corresponding driver/runtime installed on your system.
 
 #### `cyllama-sycl` host prerequisites
@@ -252,16 +254,13 @@ print(complete('Hello', model_path='models/Llama-3.2-1B-Instruct-Q8_0.gguf', max
 ### Check GPU Support
 
 ```python
-from cyllama.llama.llama_cpp import ggml_backend_load_all
+from cyllama.llama.llama_cpp import ggml_backend_load_all, llama_supports_gpu_offload
 
 # Load all available backends
 ggml_backend_load_all()
 
-# Check what's available
-from cyllama.llama.llama_cpp import LlamaModel, LlamaModelParams
-params = LlamaModelParams()
-params.n_gpu_layers = -1  # Offload all layers to GPU
-# If GPU is available, layers will be offloaded
+# True if a loaded backend can offload layers to a GPU
+print(llama_supports_gpu_offload())
 ```
 
 ## Troubleshooting

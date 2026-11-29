@@ -41,7 +41,7 @@ Implements the ReAct (Reasoning + Acting) pattern where the agent alternates bet
 **Best for**: Flexible reasoning, larger models (13B+), tasks requiring creative problem-solving
 
 ```python
-from cyllama.agents import ReActAgent
+from cyllama.agents import EventType, ReActAgent
 
 agent = ReActAgent(
     llm=llm,
@@ -55,15 +55,15 @@ result = agent.run("Your task here")
 
 # Stream agent execution
 for event in agent.stream("Your task here"):
-    if event.type == "thought":
+    if event.type == EventType.THOUGHT:
         print(f"Thinking: {event.content}")
-    elif event.type == "action":
+    elif event.type == EventType.ACTION:
         print(f"Action: {event.content}")
-    elif event.type == "observation":
+    elif event.type == EventType.OBSERVATION:
         print(f"Observation: {event.content}")
 ```
 
-### ConstrainedAgent (NEW - Phase 2)
+### ConstrainedAgent
 
 Uses GBNF grammar constraints to enforce valid JSON tool call syntax, guaranteeing 100% parseable outputs. Eliminates parsing failures and enables reliable agent execution even with smaller models (7B-13B).
 
@@ -76,7 +76,7 @@ agent = ConstrainedAgent(
     llm=llm,
     tools=[tool1, tool2],
     max_iterations=10,
-    format="json",           # or "function_call"
+    format="json",           # or "json_array", "function_call"
     allow_reasoning=False,   # Optional reasoning field
     use_cache=True          # Cache grammars for performance
 )
@@ -311,16 +311,16 @@ else:
 
 ## Grammar-Based Constrained Generation
 
-The ConstrainedAgent uses GBNF (Greibach Normal Form) grammars to enforce valid JSON structure during generation.
+The ConstrainedAgent uses GBNF (GGML BNF, llama.cpp's grammar format) grammars to enforce valid JSON structure during generation.
 
 ### Generating Grammars
 
 ```python
-from cyllama.agents import (
-    tool,
+from cyllama.agents import tool
+from cyllama.agents.grammar import (
     generate_tool_call_schema,
     generate_tool_call_grammar,
-    GrammarFormat
+    GrammarFormat,
 )
 
 @tool
@@ -410,15 +410,7 @@ The agent implementation follows cyllama's core principles:
 
 ## Implementation Status
 
-- **Phase 1 (Complete)**: ReAct agent with tool calling
-
-- **Phase 2 (Complete)**: Grammar-constrained agents for reliability
-
-- **Phase 3 (Planned)**: Framework integrations (LangChain, AutoGPT, CrewAI)
-
-- **Phase 4 (Planned)**: Multi-agent orchestration and advanced planning
-
-See `AGENT_ANALYSIS.md` for detailed architecture analysis and roadmap.
+See [`docs/agents_overview.md`](../../../docs/agents_overview.md) for `ContractAgent`, multi-agent composition, workflows and async agents. See [`docs/agents/patterns.md`](../../../docs/agents/patterns.md) for the supported patterns.
 
 ## Testing
 
@@ -434,12 +426,6 @@ pytest tests/test_agents_constrained.py -v  # Constrained agent tests
 # Run all tests
 make test
 ```
-
-**Test Coverage**:
-
-- 82 tests for agent functionality (29 tools, 31 ReAct, 22 grammar, 33 constrained)
-
-- All 353 tests pass (278 existing + 75 new agent tests)
 
 ## Contributing
 

@@ -22,7 +22,7 @@ It combines the performance of compiled Cython wrappers with a simple, high-leve
 
 - GPU acceleration -- Metal (macOS), CUDA (NVIDIA), ROCm (AMD), Vulkan (cross-platform), SYCL (Intel)
 
-- Speculative decoding -- 2-3x speedup with draft models
+- Speculative decoding -- draft/verify loop with a draft model
 
 - Agent framework -- ReActAgent, ConstrainedAgent, ContractAgent with tool calling; multi-agent composition (`agent_as_tool`, `TieredAgentTeam`); JSON-Schema constraints on tool args via `Annotated[]` markers; per-tool timeouts and coercion
 
@@ -56,6 +56,8 @@ pip install --pre cyllama-rocm     # AMD GPU (ROCm 6.3, requires glibc >= 2.35)
 pip install --pre cyllama-sycl     # Intel GPU (oneAPI SYCL 2025.3)
 pip install --pre cyllama-vulkan   # Cross-platform GPU (Vulkan)
 ```
+
+Linux GPU wheels are tagged `manylinux_2_35` and require glibc >= 2.35.
 
 All variants install the same `cyllama` Python package -- only the compiled backend differs. Install one at a time (they replace each other). GPU variants require the corresponding driver/runtime installed on your system.
 
@@ -216,7 +218,7 @@ for chunk in complete("Tell me a story", model_path="model.gguf", stream=True):
 
 ### Performance Optimized
 
-**Batch Processing** - Process multiple prompts 3-10x faster:
+**Batch Processing** - Process multiple prompts in one batch:
 
 ```python
 from cyllama import batch_generate
@@ -225,7 +227,7 @@ prompts = ["What is 2+2?", "What is 3+3?", "What is 4+4?"]
 responses = batch_generate(prompts, model_path="model.gguf")
 ```
 
-**Speculative Decoding** - 2-3x speedup with draft models:
+**Speculative Decoding** - draft/verify with a draft model:
 
 `Speculative` and `SpeculativeParams` are deprecated and will be removed in the next release. [`tests/examples/speculative_example.py`](tests/examples/speculative_example.py) implements the draft/verify loop on the public API:
 
@@ -242,7 +244,7 @@ estimate = estimate_gpu_layers("model.gguf", gpu_memory_mb=8000)
 print(f"Recommended GPU layers: {estimate.layers}")
 ```
 
-**N-gram Cache** - 2-10x speedup for repetitive text:
+**N-gram Cache** - draft tokens from n-gram statistics for repetitive text:
 
 ```python
 from cyllama.llama.llama_cpp import NgramCache
@@ -292,11 +294,11 @@ print(response.choices[0].message.content)
 
 ```python
 from cyllama.integrations import CyllamaLLM
-from langchain.chains import LLMChain
+from langchain_core.prompts import PromptTemplate
 
 llm = CyllamaLLM(model_path="model.gguf", temperature=0.7)
-chain = LLMChain(llm=llm, prompt=prompt_template)
-result = chain.run(topic="AI")
+chain = PromptTemplate.from_template("Tell me about {topic}") | llm
+result = chain.invoke({"topic": "AI"})
 ```
 
 ### Agent Framework
@@ -308,7 +310,7 @@ Cyllama includes a zero-dependency agent framework with three agent architecture
 ```python
 from cyllama import LLM
 from cyllama.agents import ReActAgent, tool
-from simpleeval import simple_eval
+from simpleeval import simple_eval  # pip install simpleeval
 
 @tool
 def calculate(expression: str) -> str:
@@ -321,13 +323,13 @@ result = agent.run("What is 25 * 4?")
 print(result.answer)
 ```
 
-**ConstrainedAgent** - Grammar-enforced tool calling for 100% reliability:
+**ConstrainedAgent** - Grammar-constrained JSON tool calls:
 
 ```python
 from cyllama.agents import ConstrainedAgent
 
 agent = ConstrainedAgent(llm=llm, tools=[calculate])
-result = agent.run("Calculate 100 / 4")  # Guaranteed valid tool calls
+result = agent.run("Calculate 100 / 4")  # grammar-constrained tool calls
 ```
 
 **ContractAgent** - Contract-based agent with C++26-inspired pre/post conditions:
@@ -467,7 +469,7 @@ cyllama sd img2img \
 cyllama sd info
 ```
 
-Supports SD 1.x/2.x, SDXL, SD3, FLUX, FLUX2, z-image-turbo, video generation (Wan/CogVideoX), LoRA, ControlNet, inpainting, and ESRGAN upscaling. See [Stable Diffusion docs](docs/stable_diffusion.md) for full documentation.
+Supports SD 1.x/2.x, SDXL, SD3, FLUX, FLUX2, z-image-turbo, video generation (Wan, LTX-2, HunyuanVideo, LingBot-Video, MiniMax-H3), LoRA, ControlNet, inpainting, and ESRGAN upscaling. See [Stable Diffusion docs](docs/stable_diffusion.md) for full documentation.
 
 ### RAG (Retrieval-Augmented Generation)
 
@@ -646,7 +648,7 @@ models = list_cached_models()
 
 - [x] **Multimodal** - LLAVA and vision-language models
 
-- [x] **Speculative Decoding** - 2-3x inference speedup with draft models
+- [x] **Speculative Decoding** - draft/verify loop with a draft model
 
 - [x] **LoRA Adapters** - Apply adapters to a context (binding layer, see API reference)
 
@@ -676,7 +678,7 @@ models = list_cached_models()
 
 - [x] **ControlNet** - Guided generation with edge/pose/depth
 
-- [x] **Video Generation** - Wan, CogVideoX models
+- [x] **Video Generation** - Wan, LTX-2, HunyuanVideo, LingBot-Video, MiniMax-H3
 
 - [x] **Upscaling** - ESRGAN 4x upscaling
 
@@ -984,7 +986,7 @@ To serve docs locally: `make docs-serve`
 
 ## Contributing
 
-Contributions are welcome! Please see the [User Guide](docs/user_guide.md) for development guidelines.
+Contributions are welcome via GitHub issues and pull requests.
 
 ## License
 
