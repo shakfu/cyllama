@@ -3726,8 +3726,6 @@ class Application(ShellCmd, metaclass=MetaCommander):
     # ------------------------------------------------------------------------
     # clean
 
-    @opt("--reset", "-r", "reset project (removes build/ and thirdparty libs)")
-    @opt("--verbose", "-v", "verbose cleaning ops")
     def _require_repo_cwd(self, command: str) -> None:
         """Exit unless the working directory is the repository holding this manage.py.
 
@@ -3742,6 +3740,8 @@ class Application(ShellCmd, metaclass=MetaCommander):
             )
             sys.exit(1)
 
+    @opt("--reset", "-r", "reset project (removes build/ and thirdparty libs)")
+    @opt("--verbose", "-v", "verbose cleaning ops")
     def do_clean(self, args: argparse.Namespace) -> None:
         """clean build artifacts"""
         self._require_repo_cwd("clean")

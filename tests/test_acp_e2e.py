@@ -36,7 +36,7 @@ class Client:
     def __init__(self, tmp_path: Path, replies: List[str], *args: str, files: Optional[Dict[str, str]] = None):
         script = tmp_path / f"script_{time.monotonic_ns()}.txt"
         script.write_text("\n---\n".join(replies), encoding="utf-8")
-        self.files: Dict[str, str] = {path(k): v for k, v in (files or {}).items()}  # normalised path -> content
+        self.files: Dict[str, str] = {path(k): v for k, v in (files or {}).items()}  # expected wire path -> content
         self.allow = True
         self.agent_requests: List[str] = []
         self.updates: List[Dict[str, Any]] = []
@@ -100,12 +100,12 @@ class Client:
         result: Any = {}
         error = None
         if method == "fs/read_text_file":
-            if path(params["path"]) in self.files:
-                result = {"content": self.files[path(params["path"])]}
+            if params["path"] in self.files:
+                result = {"content": self.files[params["path"]]}
             else:
                 error = {"code": -32002, "message": f"Resource not found: {params['path']}"}
         elif method == "fs/write_text_file":
-            self.files[path(params["path"])] = params["content"]
+            self.files[params["path"]] = params["content"]
             result = None
         elif method == "session/request_permission":
             kind = "allow_once" if self.allow else "reject_once"
