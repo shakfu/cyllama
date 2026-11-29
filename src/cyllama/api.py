@@ -1158,8 +1158,10 @@ class LLM:
         # The stream counted the prompt and sampled tokens; re-tokenizing both
         # here only to count them cost two extra tokenizer passes per call.
         last = self._last_stream_stats
+        prompt_time = generation_time = 0.0
         if last is not None:
             n_prompt, n_generated = last.prompt_tokens, last.generated_tokens
+            prompt_time, generation_time = last.prompt_time, last.generation_time
         else:  # cancelled during prefill, before the stream recorded its stats
             n_prompt = len(self.vocab.tokenize(prompt, add_special=config.add_bos, parse_special=config.parse_special))
             n_generated = 0
@@ -1168,6 +1170,8 @@ class LLM:
             generated_tokens=n_generated,
             total_time=total_time,
             tokens_per_second=n_generated / total_time if total_time > 0 else 0.0,
+            prompt_time=prompt_time,
+            generation_time=generation_time,
         )
 
         response = Response(text=text, stats=stats, finish_reason=self._last_finish_reason, model=self.model_path)
@@ -1229,6 +1233,7 @@ class LLM:
             # cancel() during prefill aborted the decode.
             return
         self._ctx_tokens = list(prompt_tokens)
+        prefill_end = time.time()
         if self.verbose and start:
             print(f"Reused {start} cached prompt tokens")
 
@@ -1304,12 +1309,15 @@ class LLM:
             yield tail
 
         # Store streaming stats so callers can retrieve them after exhaustion
-        total_time = time.time() - start_time
+        end_time = time.time()
+        total_time = end_time - start_time
         self._last_stream_stats = GenerationStats(
             prompt_tokens=n_prompt,
             generated_tokens=n_generated,
             total_time=total_time,
             tokens_per_second=n_generated / total_time if total_time > 0 else 0.0,
+            prompt_time=prefill_end - start_time,
+            generation_time=end_time - prefill_end,
         )
 
         if self.verbose:

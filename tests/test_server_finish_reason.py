@@ -69,7 +69,7 @@ def test_non_stream_stop_string_overrides_length():
     server = PythonServer(ServerConfig("m.gguf"))
     server.model = Mock()
     server.model.get_vocab().tokenize.return_value = [1]
-    slot = Mock(is_processing=False, finish_reason="length")
+    slot = Mock(is_processing=False, finish_reason="length", n_prompt_tokens=1, n_generated=1)
     slot.reset.side_effect = lambda: setattr(slot, "is_processing", False)  # frees the slot, as ServerSlot.reset does
     slot.process_and_generate.return_value = "abcSTOPdef"
     server.slots = [slot]

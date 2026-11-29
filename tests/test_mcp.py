@@ -366,7 +366,9 @@ elif mode == "chatty":
         conn.connect()
         try:
             # Queue a stale response carrying an id nobody is waiting for.
-            conn._responses.put('{"jsonrpc":"2.0","id":999,"result":"stale"}\n')
+            from cyllama.agents.jsonrpc import JsonRpcResponse
+
+            conn._responses.put(JsonRpcResponse(id=999, result="stale"))
             conn._responses.put(None)  # then EOF
             with pytest.raises(RuntimeError, match="closed connection"):
                 conn._await_response(request_id=1, timeout=5.0)

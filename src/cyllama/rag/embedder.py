@@ -377,6 +377,29 @@ class Embedder(EmbedderProtocol):
         finally:
             self._busy_lock.release()
 
+    def embed_tokens(self, tokens: list[int]) -> EmbeddingResult:
+        """Embed token ids as given, with no BOS/EOS added (llama-server semantics).
+
+        Args:
+            tokens: Token ids, non-empty
+
+        Returns:
+            EmbeddingResult with ``text`` empty
+
+        Raises:
+            ValueError: If ``tokens`` is empty or an id is outside the vocabulary
+        """
+        n_vocab = self._vocab.n_vocab
+        if not tokens:
+            raise ValueError("tokens must not be empty")
+        if any(isinstance(t, bool) or not isinstance(t, int) or not 0 <= t < n_vocab for t in tokens):
+            raise ValueError(f"token ids must be integers in [0, {n_vocab})")
+        self._try_acquire_busy()
+        try:
+            return self._embed_token_list(list(tokens), "")
+        finally:
+            self._busy_lock.release()
+
     def embed_batch(self, texts: list[str]) -> list[list[float]]:
         """Embed multiple texts, several per decode.
 
@@ -495,8 +518,11 @@ class Embedder(EmbedderProtocol):
         Returns:
             EmbeddingResult with embedding vector
         """
-        # Tokenize
         tokens = self._vocab.tokenize(text, add_special=True, parse_special=False)
+        return self._embed_token_list(tokens, text)
+
+    def _embed_token_list(self, tokens: list[int], text: str) -> EmbeddingResult:
+        """Embed ``tokens`` as given, truncated to one decode."""
         n_tokens = len(tokens)
 
         # Truncate to what one decode accepts.

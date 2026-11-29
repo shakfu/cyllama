@@ -108,6 +108,19 @@ class JsonRpcResponse:
 JsonRpcMessage = Union[JsonRpcRequest, JsonRpcResponse]
 
 
+class RpcError(Exception):
+    """Raised by a handler to answer with a specific JSON-RPC error code.
+
+    Any other exception, ``ValueError`` included, is answered with -32603 (Internal error).
+    """
+
+    def __init__(self, code: int, message: str, data: Optional[Any] = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.data = data
+
+
 def parse_message(data: str) -> JsonRpcMessage:
     """Parse a JSON-RPC message from a string."""
     try:
@@ -274,7 +287,11 @@ class JsonRpcServer:
         if not event.wait(timeout=timeout):
             with self._lock:
                 self._pending_requests.pop(request_id, None)
-            raise TimeoutError(f"Request {method} timed out")
+                # The response can land between the wait expiring and taking the lock.
+                late = self._pending_responses.pop(request_id, None)
+            if late is None:
+                raise TimeoutError(f"Request {method} timed out")
+            return late
 
         with self._lock:
             response = self._pending_responses.pop(request_id)
@@ -313,6 +330,11 @@ class JsonRpcServer:
 
             return JsonRpcResponse(id=request.id, result=result)
 
+        except RpcError as e:
+            logger.info("Error handling %s: %s", request.method, e.message)
+            if request.is_notification:
+                return None
+            return JsonRpcResponse(id=request.id, error=JsonRpcError(code=e.code, message=e.message, data=e.data))
         except Exception as e:
             logger.exception("Error handling %s", request.method)
             if request.is_notification:

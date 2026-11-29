@@ -329,6 +329,9 @@ Begin!"""
             response = str(result)  # Convert Response to string
             gen_time = (time.perf_counter() - gen_start) * 1000
             self._metrics.generation_time_ms += gen_time
+            stats = getattr(result, "stats", None)
+            if stats is not None:
+                self._metrics.tokens_generated += stats.generated_tokens
             logger.debug("Generation took %.1fms", gen_time)
 
             # Strip any hallucinated observations - the model should NOT generate these
@@ -625,11 +628,43 @@ Begin!"""
         # At the start of a line: "Action:" inside a thought is not an action.
         match = re.search(r"^\s*Action:\s*(.+?)$", text, re.IGNORECASE | re.MULTILINE)
         if match:
-            action = match.group(1).strip()
+            action = self._balanced_call(text, match.start(1)) or match.group(1).strip()
             # Handle double Action: prefix (model sometimes outputs "Action: Action: tool(...)")
             while action.lower().startswith("action:"):
                 action = action[7:].strip()
             return action
+        return None
+
+    @staticmethod
+    def _balanced_call(text: str, start: int) -> Optional[str]:
+        """Return ``text[start:]`` up to the ``)`` closing its first ``(``, or None.
+
+        Spans lines so a multi-line ``tool({...})`` call is kept whole. Brackets
+        inside quoted strings do not count. None if the first line has no ``(``
+        or the call never closes.
+        """
+        line_end = text.find("\n", start)
+        if "(" not in text[start : line_end if line_end != -1 else len(text)]:
+            return None
+        depth = 0
+        quote = None
+        i = text.index("(", start)
+        while i < len(text):
+            c = text[i]
+            if quote:
+                if c == "\\":
+                    i += 1
+                elif c == quote:
+                    quote = None
+            elif c in "\"'":
+                quote = c
+            elif c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth -= 1
+                if depth == 0:
+                    return text[start : i + 1].strip()
+            i += 1
         return None
 
     def _extract_answer(self, text: str) -> Optional[str]:

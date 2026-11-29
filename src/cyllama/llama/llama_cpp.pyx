@@ -24,6 +24,7 @@ import os
 import stat
 import struct
 import traceback
+import threading
 import weakref
 # from enum import Enum
 from typing import Optional, Sequence, Callable
@@ -1964,6 +1965,16 @@ cdef class LlamaVocab:
             raise RuntimeError("LlamaModel is closed")
         return 0
 
+    cdef object _pin(self):
+        # Pin the model for a GIL-released call so LlamaModel.close() raises; pair with _unpin().
+        if self._model is not None:
+            (<LlamaModel>self._model)._n_inflight += 1
+        return self._model
+
+    cdef void _unpin(self, object model):
+        if model is not None:
+            (<LlamaModel>model)._n_inflight -= 1
+
     cdef int _check_token(self, long long token) except -1:
         # llama.cpp indexes token tables with .at(); an out-of-range id throws
         # std::out_of_range, which terminates the process across the C ABI.
@@ -2144,6 +2155,7 @@ cdef class LlamaVocab:
         cdef list[int] _tokens
         cdef int needed
         cdef llama.llama_token * grown
+        cdef object pinned = self._pin()
         try:
             with nogil:
                 n_tokens = llama.llama_tokenize(
@@ -2179,6 +2191,7 @@ cdef class LlamaVocab:
             for i in range(n_tokens):
                 _tokens[i] = tokens[i]
         finally:
+            self._unpin(pinned)
             free(tokens)
         return _tokens
 
@@ -2252,6 +2265,7 @@ cdef class LlamaVocab:
         cdef int32_t res
         cdef int32_t needed
         cdef char * grown
+        cdef object pinned = self._pin()
 
         try:
             for i in tokens:
@@ -2297,6 +2311,7 @@ cdef class LlamaVocab:
                     )
             result = buf[:res].decode("utf-8", errors="replace")
         finally:
+            self._unpin(pinned)
             free(buf)
         # Not stripped: leading whitespace and newlines are part of the text.
         return result
@@ -2408,6 +2423,8 @@ cdef class LlamaModel:
     cdef uint64_t _cached_size
     cdef bint _cache_initialized
     cdef object _contexts  # WeakSet of live LlamaContexts on this model
+    # GIL-released calls in flight that read ptr (context/mtmd init, mtmd ops); close() refuses while > 0
+    cdef public int _n_inflight  # public so tests can simulate an in-flight call
 
     cdef int _check_open(self) except -1:
         if self.ptr is NULL:
@@ -2418,6 +2435,7 @@ cdef class LlamaModel:
         self.ptr = NULL
         self.owner = True
         self._contexts = weakref.WeakSet()
+        self._n_inflight = 0
         self._cache_initialized = False
         # Initialize cached values to -1/0 to indicate they need to be computed
         self._cached_n_embd = -1
@@ -2476,6 +2494,10 @@ cdef class LlamaModel:
         llama_context reads its model.
         """
         if self.ptr is not NULL and self.owner is True:
+            if self._n_inflight:
+                raise RuntimeError(
+                    "LlamaModel is in use by a native call on another thread "
+                    "(context creation, decode, tokenize, save or mtmd); close it after that call returns")
             for ctx in list(self._contexts):
                 (<LlamaContext>ctx).close()
             llama.llama_model_free(self.ptr)
@@ -3115,6 +3137,9 @@ cdef class LlamaContext:
     # only the raw chain pointer, so these wrappers must outlive self.ptr.
     cdef object _backend_samplers
     cdef object _ctx_other
+    # Non-blocking guard for the GIL-released calls and close(); readonly so tests can hold it.
+    cdef readonly object _busy_lock
+    cdef LlamaModel _pinned  # model pinned by the call holding _busy_lock
     # LlamaSampler binds to its context by weak reference
     cdef object __weakref__
 
@@ -3129,10 +3154,40 @@ cdef class LlamaContext:
             raise RuntimeError("ctx_other (the source/target context) is closed")
         return 0
 
+    cdef int _enter(self) except -1:
+        # Take the busy lock and pin the model for a GIL-released call; pair with _leave().
+        if not self._busy_lock.acquire(False):
+            raise RuntimeError(
+                "LlamaContext is in use by a native call (another thread, or a callback "
+                "inside one); llama contexts are not thread-safe, create one per thread")
+        try:
+            self._check_open()
+        except BaseException:
+            self._busy_lock.release()
+            raise
+        self._pinned = self.model
+        if self._pinned is not None:
+            self._pinned._n_inflight += 1
+        return 0
+
+    cdef void _leave(self):
+        if self._pinned is not None:
+            self._pinned._n_inflight -= 1
+            self._pinned = None
+        self._busy_lock.release()
+
+    cdef int _check_idle(self) except -1:
+        # For calls that drop an object a GIL-released call reads, or touch state
+        # (KV cache, logits, embeddings, session state) that a running decode writes.
+        if self._busy_lock.locked():
+            raise RuntimeError("LlamaContext is in use by a native call; retry after it returns")
+        return 0
+
     def __cinit__(self):
         self.ptr = NULL
         self.owner = True
         self.n_tokens = 0
+        self._busy_lock = threading.Lock()
         self._backend_samplers = {}
         self._cancel_flag = 0
         self._abort_callback = None
@@ -3226,11 +3281,13 @@ cdef class LlamaContext:
 
         cdef llama.llama_model * c_model = self.model.ptr
         cdef llama.llama_context * created = NULL
+        self.model._n_inflight += 1  # model.close() raises until llama_init_from_model returns
         try:
             with nogil:  # allocates the KV cache and reserves compute graphs
                 created = llama.llama_init_from_model(c_model, cparams)
             self.ptr = created
         finally:
+            self.model._n_inflight -= 1
             free(configs)
 
         if self.ptr is not NULL:
@@ -3265,8 +3322,13 @@ cdef class LlamaContext:
         return wrapper
 
     def close(self):
-        """Release the underlying context immediately. Idempotent."""
+        """Release the underlying context immediately. Idempotent.
+
+        Raises:
+            RuntimeError: a GIL-released call (decode, encode, process, mtmd eval) is in flight.
+        """
         if self.ptr is not NULL and self.owner is True:
+            self._check_idle()
             llama.llama_free(self.ptr)
             self.ptr = NULL
             self._release_backend_samplers()
@@ -3321,6 +3383,7 @@ cdef class LlamaContext:
                 is out of range.
         """
         self._check_open()
+        self._check_idle()
         cdef LlamaSampler smpl = None
         if sampler is not None and self._backend_samplers.get(seq_id) is sampler:
             return True
@@ -3349,12 +3412,14 @@ cdef class LlamaContext:
     def sampled_token_ith(self, int i) -> Optional[int]:
         """Backend-sampled token for output ``i``, or None if none was sampled."""
         self._check_open()
+        self._check_idle()
         cdef llama.llama_token tok = llama.llama_get_sampled_token_ith(self.ptr, i)
         return None if tok == llama.LLAMA_TOKEN_NULL else tok
 
     def sampled_probs_ith(self, int i) -> Optional[list[float]]:
         """Backend probabilities for output ``i``, aligned with :meth:`sampled_candidates_ith`."""
         self._check_open()
+        self._check_idle()
         cdef float * data = llama.llama_get_sampled_probs_ith(self.ptr, i)
         cdef uint32_t n = llama.llama_get_sampled_probs_count_ith(self.ptr, i)
         if data is NULL or n == 0:
@@ -3364,6 +3429,7 @@ cdef class LlamaContext:
     def sampled_logits_ith(self, int i) -> Optional[list[float]]:
         """Backend logits for output ``i``, aligned with :meth:`sampled_candidates_ith`."""
         self._check_open()
+        self._check_idle()
         cdef float * data = llama.llama_get_sampled_logits_ith(self.ptr, i)
         cdef uint32_t n = llama.llama_get_sampled_logits_count_ith(self.ptr, i)
         if data is NULL or n == 0:
@@ -3373,6 +3439,7 @@ cdef class LlamaContext:
     def sampled_candidates_ith(self, int i) -> Optional[list[int]]:
         """Vocab token ids indexing :meth:`sampled_probs_ith` / :meth:`sampled_logits_ith`."""
         self._check_open()
+        self._check_idle()
         cdef llama.llama_token * data = llama.llama_get_sampled_candidates_ith(self.ptr, i)
         cdef uint32_t n = llama.llama_get_sampled_candidates_count_ith(self.ptr, i)
         if data is NULL or n == 0:
@@ -3421,6 +3488,7 @@ cdef class LlamaContext:
 
     def attach_threadpool(self, GgmlThreadPool threadpool not None, GgmlThreadPool threadpool_batch not None):
         self._check_open()
+        self._check_idle()
         threadpool._check_open()
         threadpool_batch._check_open()
         # Retain Python references so the underlying ggml_threadpool*
@@ -3432,6 +3500,7 @@ cdef class LlamaContext:
 
     def detach_threadpool(self):
         self._check_open()
+        self._check_idle()
         llama.llama_detach_threadpool(self.ptr)
         self._threadpool = None
         self._threadpool_batch = None
@@ -3446,6 +3515,7 @@ cdef class LlamaContext:
         Only use when saving the state, not when restoring it, otherwise the size may be too small.
         """
         self._check_open()
+        self._check_idle()
         return llama.llama_state_get_size(self.ptr)
 
     def get_state_data(self) -> bytes:
@@ -3463,6 +3533,7 @@ cdef class LlamaContext:
         allocated.
         """
         self._check_open()
+        self._check_idle()
         cdef size_t required_size = llama.llama_state_get_size(self.ptr)
         cdef uint8_t * dst = NULL
         cdef size_t copied = 0
@@ -3488,6 +3559,7 @@ cdef class LlamaContext:
         Returns the number of bytes read by the C library.
         """
         self._check_open()
+        self._check_idle()
         cdef const uint8_t * src
         cdef Py_ssize_t n
         cdef bytes data_bytes
@@ -3515,6 +3587,7 @@ cdef class LlamaContext:
             FileNotFoundError: If the session file does not exist.
         """
         self._check_open()
+        self._check_idle()
         if not os.path.exists(path_session):
             raise FileNotFoundError(f"Session state file not found: {path_session}")
 
@@ -3561,6 +3634,7 @@ cdef class LlamaContext:
             FileNotFoundError: If the parent directory does not exist.
         """
         self._check_open()
+        self._check_idle()
         parent_dir = os.path.dirname(path_session)
         if parent_dir and not os.path.exists(parent_dir):
             raise FileNotFoundError(f"Parent directory does not exist: {parent_dir}")
@@ -3577,6 +3651,7 @@ cdef class LlamaContext:
     def get_state_seq_size(self, int seq_id) -> int:
         """Get the exact size needed to copy the KV cache of a single sequence"""
         self._check_open()
+        self._check_idle()
         return llama.llama_state_seq_get_size(self.ptr, seq_id)
 
     def get_state_seq_data(self, int seq_id) -> bytes:
@@ -3586,6 +3661,7 @@ cdef class LlamaContext:
         round-trips cleanly through ``set_state_seq_data``).
         """
         self._check_open()
+        self._check_idle()
         cdef size_t required_size = llama.llama_state_seq_get_size(self.ptr, seq_id)
         cdef uint8_t * dst = NULL
         cdef size_t copied = 0
@@ -3615,6 +3691,7 @@ cdef class LlamaContext:
         documented contract: "Zero: Failed to load").
         """
         self._check_open()
+        self._check_idle()
         cdef bytes data_bytes = bytes(src)
         cdef size_t n = len(data_bytes)
         cdef const uint8_t * src_ptr = <const uint8_t *><const char *>data_bytes
@@ -3636,6 +3713,7 @@ cdef class LlamaContext:
             ValueError: If saving fails.
         """
         self._check_open()
+        self._check_idle()
         parent_dir = os.path.dirname(filepath)
         if parent_dir and not os.path.exists(parent_dir):
             raise FileNotFoundError(f"Parent directory does not exist: {parent_dir}")
@@ -3668,6 +3746,7 @@ cdef class LlamaContext:
             FileNotFoundError: If the sequence state file does not exist.
         """
         self._check_open()
+        self._check_idle()
         if not os.path.exists(filepath):
             raise FileNotFoundError(f"Sequence state file not found: {filepath}")
 
@@ -3704,6 +3783,7 @@ cdef class LlamaContext:
     def get_state_seq_size_with_flags(self, int seq_id, int flags) -> int:
         """get state sequence size from seq_id and flags"""
         self._check_open()
+        self._check_idle()
         return llama.llama_state_seq_get_size_ext(self.ptr, seq_id, flags)
 
     def get_state_seq_data_with_flags(self, int seq_id, int flags) -> bytes:
@@ -3713,6 +3793,7 @@ cdef class LlamaContext:
         round-trips cleanly through ``set_state_seq_data_with_flags``).
         """
         self._check_open()
+        self._check_idle()
         cdef size_t required_size = llama.llama_state_seq_get_size_ext(self.ptr, seq_id, flags)
         cdef uint8_t * dst = NULL
         cdef size_t size = 0
@@ -3737,6 +3818,7 @@ cdef class LlamaContext:
         accepts).
         """
         self._check_open()
+        self._check_idle()
         cdef bytes data_bytes = bytes(src)
         cdef size_t n = len(data_bytes)
         cdef const uint8_t * src_ptr = <const uint8_t *><const char *>data_bytes
@@ -3768,6 +3850,7 @@ cdef class LlamaContext:
             RuntimeError: llama.cpp rejected the set.
         """
         self._check_open()
+        self._check_idle()
         cdef list pairs
         cdef Py_ssize_t n
         cdef Py_ssize_t i
@@ -3883,8 +3966,12 @@ cdef class LlamaContext:
         cdef llama.llama_context * ctx_ptr = self.ptr
         cdef llama.llama_batch c_batch = batch.p
         cdef int32_t res
-        with nogil:
-            res = llama.llama_encode(ctx_ptr, c_batch)
+        self._enter()
+        try:
+            with nogil:
+                res = llama.llama_encode(ctx_ptr, c_batch)
+        finally:
+            self._leave()
         # A positive code is a failure too: 2 means the compute was aborted, and
         # the output buffer then holds whatever it held before.
         if res == 2:
@@ -3914,8 +4001,12 @@ cdef class LlamaContext:
         cdef llama.llama_context * ctx_ptr = self.ptr
         cdef llama.llama_batch c_batch = batch.p
         cdef int32_t res
-        with nogil:
-            res = llama.llama_decode(ctx_ptr, c_batch)
+        self._enter()
+        try:
+            with nogil:
+                res = llama.llama_decode(ctx_ptr, c_batch)
+        finally:
+            self._leave()
 
         self.n_tokens = batch.n_tokens
 
@@ -3950,8 +4041,12 @@ cdef class LlamaContext:
         cdef llama.llama_batch_ext * c_batch = batch.ptr
         cdef llama.llama_process_type c_type = <llama.llama_process_type>process_type
         cdef int32_t res
-        with nogil:
-            res = llama.llama_process(ctx_ptr, c_type, c_batch)
+        self._enter()
+        try:
+            with nogil:
+                res = llama.llama_process(ctx_ptr, c_type, c_batch)
+        finally:
+            self._leave()
 
         self.n_tokens = len(batch)
 
@@ -3975,6 +4070,7 @@ cdef class LlamaContext:
         n_threads_batch is the number of threads used for prompt and batch processing (multiple tokens)
         """
         self._check_open()
+        self._check_idle()
         llama.llama_set_n_threads(self.ptr, n_threads, n_threads_batch)
 
     def n_threads(self):
@@ -3993,6 +4089,7 @@ cdef class LlamaContext:
         If true, embeddings will be returned but logits will not
         """
         self._check_open()
+        self._check_idle()
         llama.llama_set_embeddings(self.ptr, embeddings)
 
     def set_causal_attn(self, causal_attn: bool):
@@ -4001,6 +4098,7 @@ cdef class LlamaContext:
         If set to true, the model will only attend to the past tokens
         """
         self._check_open()
+        self._check_idle()
         llama.llama_set_causal_attn(self.ptr, causal_attn)
 
     def get_causal_attn(self) -> bool:
@@ -4016,6 +4114,7 @@ cdef class LlamaContext:
         collected while the context still polls it.
         """
         self._check_open()
+        self._check_idle()
         if py_abort_callback is None:
             # Clear it; installing the trampoline with None printed a TypeError on every poll.
             self._abort_callback = None
@@ -4040,6 +4139,7 @@ cdef class LlamaContext:
         ``set_abort_callback()`` instead.
         """
         self._check_open()
+        self._check_idle()
         # Drop any prior user-supplied abort callback ref since the C
         # side no longer references it.
         self._abort_callback = None
@@ -4063,6 +4163,7 @@ cdef class LlamaContext:
         and is not necessary to call it explicitly in most cases
         """
         self._check_open()
+        self._check_idle()
         llama.llama_synchronize(self.ptr)
 
     # Memory / KV Cache Management
@@ -4101,6 +4202,7 @@ cdef class LlamaContext:
             generations without the overhead of context recreation.
         """
         self._check_open()
+        self._check_idle()
         cdef llama.llama_memory_t mem = llama.llama_get_memory(self.ptr)
         if mem is not NULL:
             llama.llama_memory_clear(mem, clear_data)
@@ -4111,6 +4213,7 @@ cdef class LlamaContext:
         seq_id -1: match any sequence. p0 < 0: from start. p1 < 0: to end.
         """
         self._check_open()
+        self._check_idle()
         self._check_seq(seq_id, True)
         cdef llama.llama_memory_t mem = llama.llama_get_memory(self.ptr)
         if mem is NULL:
@@ -4120,6 +4223,7 @@ cdef class LlamaContext:
     def memory_seq_cp(self, int seq_id_src, int seq_id_dst, int p0, int p1):
         """Copy tokens from one sequence to another in [p0, p1)."""
         self._check_open()
+        self._check_idle()
         self._check_seq(seq_id_src)
         self._check_seq(seq_id_dst)
         cdef llama.llama_memory_t mem = llama.llama_get_memory(self.ptr)
@@ -4129,6 +4233,7 @@ cdef class LlamaContext:
     def memory_seq_keep(self, int seq_id):
         """Remove all tokens except those belonging to the specified sequence."""
         self._check_open()
+        self._check_idle()
         self._check_seq(seq_id)
         cdef llama.llama_memory_t mem = llama.llama_get_memory(self.ptr)
         if mem is not NULL:
@@ -4137,6 +4242,7 @@ cdef class LlamaContext:
     def memory_seq_add(self, int seq_id, int p0, int p1, int delta):
         """Add relative position delta to tokens in [p0, p1) of the given sequence."""
         self._check_open()
+        self._check_idle()
         self._check_seq(seq_id)
         self._check_shiftable()
         cdef llama.llama_memory_t mem = llama.llama_get_memory(self.ptr)
@@ -4146,6 +4252,7 @@ cdef class LlamaContext:
     def memory_seq_pos_min(self, int seq_id) -> int:
         """Returns smallest position in memory for the sequence, or -1 if empty."""
         self._check_open()
+        self._check_idle()
         self._check_seq(seq_id)
         cdef llama.llama_memory_t mem = llama.llama_get_memory(self.ptr)
         if mem is NULL:
@@ -4155,6 +4262,7 @@ cdef class LlamaContext:
     def memory_seq_pos_max(self, int seq_id) -> int:
         """Returns largest position in memory for the sequence, or -1 if empty."""
         self._check_open()
+        self._check_idle()
         self._check_seq(seq_id)
         cdef llama.llama_memory_t mem = llama.llama_get_memory(self.ptr)
         if mem is NULL:
@@ -4169,6 +4277,7 @@ cdef class LlamaContext:
         ``p1 < 0`` means to the end.
         """
         self._check_open()
+        self._check_idle()
         if d <= 0:
             raise ValueError(f"divisor must be > 0, got {d}")
         self._check_seq(seq_id)
@@ -4188,6 +4297,7 @@ cdef class LlamaContext:
         have no shiftable KV cache, and shifting them silently corrupts state.
         """
         self._check_open()
+        self._check_idle()
         cdef llama.llama_memory_t mem = llama.llama_get_memory(self.ptr)
         if mem is NULL:
             return False
@@ -4208,6 +4318,7 @@ cdef class LlamaContext:
         matrix). For multi-output batches use ``get_logits_ith``.
         """
         self._check_open()
+        self._check_idle()
         cdef int n_vocab = llama.llama_vocab_n_tokens(
             llama.llama_model_get_vocab(self.model.ptr))
         cdef float * logits = llama.llama_get_logits(self.ptr)
@@ -4227,6 +4338,7 @@ cdef class LlamaContext:
         returns NULL for invalid ids.
         """
         self._check_open()
+        self._check_idle()
         cdef int n_vocab = llama.llama_vocab_n_tokens(
             llama.llama_model_get_vocab(self.model.ptr))
         cdef float * logits = llama.llama_get_logits_ith(self.ptr, i)
@@ -4247,6 +4359,7 @@ cdef class LlamaContext:
         pooling configuration produced none).
         """
         self._check_open()
+        self._check_idle()
         cdef int n_embd = self.model.n_embd_out
         cdef float * embds = llama.llama_get_embeddings(self.ptr)
         if embds is NULL:
@@ -4264,6 +4377,7 @@ cdef class LlamaContext:
         returns NULL for invalid ids.
         """
         self._check_open()
+        self._check_idle()
         cdef int n_embd = self.model.n_embd_out
         cdef float * embds = llama.llama_get_embeddings_ith(self.ptr, i)
         cdef std_vector[float] vec
@@ -4280,6 +4394,7 @@ cdef class LlamaContext:
         row to Python and pooling there cost more than the pooling.
         """
         self._check_open()
+        self._check_idle()
         if n_rows <= 0 or start < 0:
             raise ValueError(f"n_rows must be > 0 and start >= 0, got {n_rows}, {start}")
         if mode not in (0, 1, 2):
@@ -4322,6 +4437,7 @@ cdef class LlamaContext:
         * any other pooling mode -- ``n_embd_out`` floats.
         """
         self._check_open()
+        self._check_idle()
         cdef int n_out
         cdef float * embds = llama.llama_get_embeddings_seq(self.ptr, seq_id)
         if embds is NULL:
@@ -4482,6 +4598,8 @@ cdef class LlamaSampler:
     cdef list _keepalive
     # the chain a chain_get() view borrows its link from
     cdef object _parent
+    # 1 while a GIL-released call runs on this chain; close() and a second call raise
+    cdef public int _n_busy  # public so tests can simulate an in-flight call
 
     cdef int _check_open(self) except -1:
         if self.ptr is NULL:
@@ -4498,6 +4616,7 @@ cdef class LlamaSampler:
         self._attached = False
         self._keepalive = []
         self._parent = None
+        self._n_busy = 0
 
     def __init__(self, params: Optional[LlamaSamplerChainParams] = None):
         cdef LlamaSamplerChainParams _params
@@ -4522,9 +4641,18 @@ cdef class LlamaSampler:
             raise RuntimeError(
                 "sampler is attached to a context for backend sampling; "
                 "detach it with ctx.set_sampler(seq_id, None) or close the context first")
+        if self._n_busy:
+            raise RuntimeError("LlamaSampler is in use by a native call; close it after that call returns")
         if self.ptr is not NULL and self.owner is True:
             llama.llama_sampler_free(self.ptr)
             self.ptr = NULL
+
+    cdef int _enter_busy(self) except -1:
+        # The chain and its candidate buffer are not thread-safe; pair with _n_busy -= 1.
+        if self._n_busy:
+            raise RuntimeError("LlamaSampler is in use by a native call on another thread")
+        self._n_busy += 1
+        return 0
 
     cdef int _check_unbound(self) except -1:
         if self._bound_ctx is not None:
@@ -4632,8 +4760,12 @@ cdef class LlamaSampler:
         self._check_open()
         cdef llama.llama_sampler * smpl_ptr = self.ptr
         cdef llama.llama_token tok = token
-        with nogil:
-            llama.llama_sampler_accept(smpl_ptr, tok)
+        self._enter_busy()
+        try:
+            with nogil:
+                llama.llama_sampler_accept(smpl_ptr, tok)
+        finally:
+            self._n_busy -= 1
 
     # cdef void llama_sampler_apply (llama_sampler * smpl, llama_token_data_array * cur_p)
 
@@ -4947,6 +5079,11 @@ cdef class LlamaSampler:
         cdef int n_logit_bias = len(logit_biases)
         cdef llama.llama_logit_bias* bias_array = NULL
 
+        # Backend sampling GGML_ASSERTs on an out-of-vocab token (aborts the process).
+        for token, _ in logit_biases:
+            if not 0 <= token < n_vocab:
+                raise ValueError(f"logit bias token {token} out of range [0, {n_vocab})")
+
         if n_logit_bias > 0:
             bias_array = <llama.llama_logit_bias*>malloc(
                 n_logit_bias * sizeof(llama.llama_logit_bias))
@@ -5048,8 +5185,18 @@ cdef class LlamaSampler:
             llama.llama_model_get_vocab(llama.llama_get_model(ctx_ptr)))
         cdef llama.llama_token result = llama.LLAMA_TOKEN_NULL
         cdef int rc
-        with nogil:
-            rc = _sampler_sample(smpl_ptr, ctx_ptr, idx_c, n_vocab, &self._cur, &result)
+        self._enter_busy()
+        try:
+            ctx._enter()  # reads the context's logits and backend sampling state
+        except BaseException:
+            self._n_busy -= 1
+            raise
+        try:
+            with nogil:
+                rc = _sampler_sample(smpl_ptr, ctx_ptr, idx_c, n_vocab, &self._cur, &result)
+        finally:
+            self._n_busy -= 1
+            ctx._leave()
         if rc == _SAMPLE_NO_LOGITS:
             raise ValueError(f"no logits for output {idx}: index out of range, or its batch.logits flag was not set")
         if rc == _SAMPLE_NONE_SELECTED:
@@ -5476,8 +5623,12 @@ def model_save_to_file(LlamaModel model, path: str) -> None:
     cdef bytes path_bytes = path.encode("utf-8")
     cdef const char * path_c = path_bytes
     cdef const llama.llama_model * model_ptr = model.ptr
-    with nogil:
-        llama.llama_model_save_to_file(model_ptr, path_c)
+    model._n_inflight += 1  # model.close() raises until the write returns
+    try:
+        with nogil:
+            llama.llama_model_save_to_file(model_ptr, path_c)
+    finally:
+        model._n_inflight -= 1
 
 
 def model_quantize(fname_inp: str, fname_out: str,

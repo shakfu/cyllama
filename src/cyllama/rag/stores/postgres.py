@@ -376,6 +376,18 @@ class PgVectorStore(VectorStoreProtocol):
         if self._closed:
             raise self._error("PgVectorStore is closed")
 
+    def _execute(self, what: str, statement: Any, params: Any = None) -> Any:
+        """Run one statement; on failure roll back and raise ``VectorStoreError``.
+
+        A failed statement leaves the connection in an aborted transaction,
+        and every later statement on it fails until a rollback.
+        """
+        try:
+            return self.conn.execute(statement, params)
+        except Exception as e:
+            self.conn.rollback()
+            raise self._error(f"{what} failed: {e}") from e
+
     def _vector(self, values: list[float]) -> Any:
         from pgvector import Vector
 
@@ -412,7 +424,8 @@ class PgVectorStore(VectorStoreProtocol):
         elif len(metadata) != len(embeddings):
             raise ValueError(f"metadata must have same length as embeddings: {len(metadata)} vs {len(embeddings)}")
 
-        if not embeddings:
+        # An empty source still gets its dedup record, as in SqliteVectorStore.
+        if not embeddings and source_hash is None:
             return []
 
         vectors = [self._vector(e) for e in embeddings]
@@ -516,7 +529,8 @@ class PgVectorStore(VectorStoreProtocol):
     def is_source_indexed(self, content_hash: str) -> bool:
         """Return True if a source with this content hash was added."""
         self._check_closed()
-        row = self.conn.execute(
+        row = self._execute(
+            "is_source_indexed",
             self._sql.SQL("SELECT 1 FROM {table} WHERE content_hash = %s LIMIT 1").format(
                 table=self._ident(self.sources_table)
             ),
@@ -527,7 +541,8 @@ class PgVectorStore(VectorStoreProtocol):
     def get_source_by_label(self, source_label: str) -> dict[str, Any] | None:
         """Look up an indexed source by its human-readable label."""
         self._check_closed()
-        row = self.conn.execute(
+        row = self._execute(
+            "get_source_by_label",
             self._sql.SQL(
                 "SELECT content_hash, source_label, chunk_count, indexed_at "
                 "FROM {table} WHERE source_label = %s LIMIT 1"
@@ -546,10 +561,11 @@ class PgVectorStore(VectorStoreProtocol):
     def list_sources(self) -> list[dict[str, Any]]:
         """Return every indexed source, oldest first."""
         self._check_closed()
-        rows = self.conn.execute(
+        rows = self._execute(
+            "list_sources",
             self._sql.SQL(
                 "SELECT content_hash, source_label, chunk_count, indexed_at FROM {table} ORDER BY indexed_at"
-            ).format(table=self._ident(self.sources_table))
+            ).format(table=self._ident(self.sources_table)),
         ).fetchall()
         return [
             {
@@ -564,7 +580,8 @@ class PgVectorStore(VectorStoreProtocol):
     def get(self, id: str | int) -> SearchResult | None:
         """Fetch a single chunk by ID, or None when it doesn't exist."""
         self._check_closed()
-        row = self.conn.execute(
+        row = self._execute(
+            "get",
             self._sql.SQL("SELECT id, text, metadata FROM {table} WHERE id = %s").format(
                 table=self._ident(self.table_name)
             ),
@@ -577,7 +594,8 @@ class PgVectorStore(VectorStoreProtocol):
     def get_vector(self, id: str | int) -> list[float] | None:
         """Fetch a stored embedding by ID, or None when it doesn't exist."""
         self._check_closed()
-        row = self.conn.execute(
+        row = self._execute(
+            "get_vector",
             self._sql.SQL("SELECT embedding FROM {table} WHERE id = %s").format(table=self._ident(self.table_name)),
             (int(id),),
         ).fetchone()
@@ -598,40 +616,48 @@ class PgVectorStore(VectorStoreProtocol):
             return 0
         int_ids = [int(i) for i in ids]
         sql = self._sql
-        affected = [
-            row[0]
-            for row in self.conn.execute(
-                sql.SQL(
-                    "SELECT DISTINCT source_hash FROM {table} WHERE id = ANY(%s) AND source_hash IS NOT NULL"
-                ).format(table=self._ident(self.table_name)),
+        try:
+            affected = [
+                row[0]
+                for row in self.conn.execute(
+                    sql.SQL(
+                        "SELECT DISTINCT source_hash FROM {table} WHERE id = ANY(%s) AND source_hash IS NOT NULL"
+                    ).format(table=self._ident(self.table_name)),
+                    (int_ids,),
+                ).fetchall()
+            ]
+            cursor = self.conn.execute(
+                sql.SQL("DELETE FROM {table} WHERE id = ANY(%s)").format(table=self._ident(self.table_name)),
                 (int_ids,),
-            ).fetchall()
-        ]
-        cursor = self.conn.execute(
-            sql.SQL("DELETE FROM {table} WHERE id = ANY(%s)").format(table=self._ident(self.table_name)),
-            (int_ids,),
-        )
-        count = int(cursor.rowcount)
-        if affected:
-            # See SqliteVectorStore.delete: a source whose last chunk is gone
-            # must lose its dedup record, or reindexing it is silently skipped.
-            self.conn.execute(
-                sql.SQL(
-                    "DELETE FROM {sources} s WHERE s.content_hash = ANY(%s) "
-                    "AND NOT EXISTS (SELECT 1 FROM {table} c WHERE c.source_hash = s.content_hash)"
-                ).format(sources=self._ident(self.sources_table), table=self._ident(self.table_name)),
-                (affected,),
             )
-        self.conn.commit()
+            count = int(cursor.rowcount)
+            if affected:
+                # See SqliteVectorStore.delete: a source whose last chunk is gone
+                # must lose its dedup record, or reindexing it is silently skipped.
+                self.conn.execute(
+                    sql.SQL(
+                        "DELETE FROM {sources} s WHERE s.content_hash = ANY(%s) "
+                        "AND NOT EXISTS (SELECT 1 FROM {table} c WHERE c.source_hash = s.content_hash)"
+                    ).format(sources=self._ident(self.sources_table), table=self._ident(self.table_name)),
+                    (affected,),
+                )
+            self.conn.commit()
+        except Exception as e:
+            self.conn.rollback()
+            raise self._error(f"delete failed: {e}") from e
         return count
 
     def clear(self) -> int:
         """Remove every chunk and source record; return chunks removed."""
         self._check_closed()
-        cursor = self.conn.execute(self._sql.SQL("DELETE FROM {table}").format(table=self._ident(self.table_name)))
-        count = int(cursor.rowcount)
-        self.conn.execute(self._sql.SQL("DELETE FROM {table}").format(table=self._ident(self.sources_table)))
-        self.conn.commit()
+        try:
+            cursor = self.conn.execute(self._sql.SQL("DELETE FROM {table}").format(table=self._ident(self.table_name)))
+            count = int(cursor.rowcount)
+            self.conn.execute(self._sql.SQL("DELETE FROM {table}").format(table=self._ident(self.sources_table)))
+            self.conn.commit()
+        except Exception as e:
+            self.conn.rollback()
+            raise self._error(f"clear failed: {e}") from e
         return count
 
     def close(self) -> None:
@@ -717,14 +743,15 @@ class PgVectorStore(VectorStoreProtocol):
 
     def __len__(self) -> int:
         self._check_closed()
-        row = self.conn.execute(
-            self._sql.SQL("SELECT COUNT(*) FROM {table}").format(table=self._ident(self.table_name))
+        row = self._execute(
+            "len", self._sql.SQL("SELECT COUNT(*) FROM {table}").format(table=self._ident(self.table_name))
         ).fetchone()
         return int(row[0])
 
     def __contains__(self, id: str | int) -> bool:
         self._check_closed()
-        row = self.conn.execute(
+        row = self._execute(
+            "contains",
             self._sql.SQL("SELECT 1 FROM {table} WHERE id = %s").format(table=self._ident(self.table_name)),
             (int(id),),
         ).fetchone()

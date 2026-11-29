@@ -191,6 +191,8 @@ The `alpha` parameter controls the balance:
 
 - `alpha=0.0`: Pure keyword search
 
+`threshold` filters vector hits only. FTS5 hits pass through unfiltered, since BM25 and the fused RRF scores are not similarities. A keyword match can therefore appear with low semantic similarity.
+
 ### When to Use Hybrid Search
 
 - Exact keyword matches are important (product codes, names)

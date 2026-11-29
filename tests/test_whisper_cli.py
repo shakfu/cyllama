@@ -164,11 +164,9 @@ class TestAudioProcessing:
         assert abs(len(resampled) - expected_length) <= 1
         assert resampled.typecode == "f"
 
-        # Still the linear interpolation numpy used to do, to float32 precision.
-        old_indices = np.arange(len(samples))
-        new_indices = np.linspace(0, len(samples) - 1, len(resampled))
-        expected = np.interp(new_indices, old_indices, samples).astype(np.float32)
-        assert np.allclose(np.asarray(resampled, dtype=np.float32), expected, atol=1e-6)
+        # a 440 Hz tone is far below the 8 kHz low-pass and keeps its RMS (1/sqrt(2))
+        rms = float(np.sqrt(np.mean(np.asarray(resampled[1000:], dtype=np.float64) ** 2)))
+        assert rms == pytest.approx(2**-0.5, rel=0.02)
 
     def test_resample_audio_same_rate(self):
         """Test resampling with same sample rate."""
@@ -191,14 +189,6 @@ class TestAudioProcessing:
 
         assert resampled.typecode == "f"
         assert len(resampled) == 2
-        # linspace(0, 3, 2) reads at 0.0 and 3.0, hitting the endpoints exactly
-        assert list(resampled) == [0.0, 3.0]
-
-    def test_resample_audio_interpolates_midpoints(self):
-        """Downsampling to 3 points reads at 0, 1.5 and 3 -- the middle blends."""
-        resampled = cli.resample_audio([0.0, 1.0, 2.0, 3.0], 48000, 36000)
-
-        assert list(resampled) == [0.0, 1.5, 3.0]
 
 
 class TestOutputFormatting:
@@ -630,7 +620,7 @@ class TestContextFlags:
             cwd=temp_dir,
         )
         assert result.returncode == 0, result.stderr
-        tokens = json.loads((Path(temp_dir) / "jfk_full.json").read_text())["segments"][0]["tokens"]
+        tokens = json.loads((Path(temp_dir) / "jfk.json").read_text())["segments"][0]["tokens"]
         t_dtw = [t["t_dtw"] for t in tokens if t["t_dtw"] is not None]
         assert len(t_dtw) > 5
         assert t_dtw == sorted(t_dtw)
@@ -674,11 +664,11 @@ class TestCliFlagsApplied:
 
     def test_unsupported_flags_warn(self, capsys):
         params = cli.WhisperParams()
-        params.n_processors = 4
+        params.n_processors = 4  # implemented: whisper_full_parallel
         params.print_colors = True
         cli.warn_unsupported(params)
         err = capsys.readouterr().err
-        assert "--processors" in err and "--print-colors" in err
+        assert "--processors" not in err and "--print-colors" in err
 
     def test_clashing_output_names_rejected(self, monkeypatch, tmp_path):
         model = tmp_path / "m.bin"

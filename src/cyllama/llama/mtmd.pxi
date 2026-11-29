@@ -7,6 +7,7 @@
 # cython: language_level = 3
 
 import os
+import threading
 from typing import List, Optional, Union, Tuple, Any
 from enum import IntEnum
 
@@ -484,6 +485,11 @@ cdef class MtmdContext:
     cdef mtmd_context * _ctx
     cdef object _model_ref  # Keep reference to prevent GC
     cdef size_t _encoded_tokens  # tokens of the chunk the last encode_chunk produced
+    # Non-blocking guard for the GIL-released calls and close(); readonly so tests can hold it.
+    cdef readonly object _busy_lock
+
+    def __cinit__(self):
+        self._busy_lock = threading.Lock()
 
     def __init__(self, mmproj_path: str, llama_model: LlamaModel, params: MtmdContextParams = None):
         """Initialize mtmd context.
@@ -508,8 +514,12 @@ cdef class MtmdContext:
         cdef mtmd_context_params c_params = params._params
         cdef mtmd_context * created
         # Without the GIL: loading the projector and its warmup take seconds.
-        with nogil:
-            created = mtmd_init_from_file(c_path, model_ptr, c_params)
+        llama_model._n_inflight += 1  # LlamaModel.close() raises until the load returns
+        try:
+            with nogil:
+                created = mtmd_init_from_file(c_path, model_ptr, c_params)
+        finally:
+            llama_model._n_inflight -= 1
         self._ctx = created
 
         if self._ctx is NULL:
@@ -528,11 +538,40 @@ cdef class MtmdContext:
             raise RuntimeError("LlamaModel is closed")
         return 0
 
+    cdef int _enter(self) except -1:
+        # Take the busy lock and pin the model for a GIL-released call; pair with _leave().
+        if not self._busy_lock.acquire(blocking=False):
+            raise RuntimeError(
+                "MtmdContext is currently being used by another thread; "
+                "mtmd contexts are not thread-safe, create one per thread")
+        try:
+            self._check_open()
+        except BaseException:
+            self._busy_lock.release()
+            raise
+        (<LlamaModel>self._model_ref)._n_inflight += 1
+        return 0
+
+    cdef void _leave(self):
+        (<LlamaModel>self._model_ref)._n_inflight -= 1
+        self._busy_lock.release()
+
     def close(self):
-        """Release the underlying mtmd context immediately. Idempotent."""
-        if self._ctx is not NULL:
-            mtmd_free(self._ctx)
-            self._ctx = NULL
+        """Release the underlying mtmd context immediately. Idempotent.
+
+        Raises:
+            RuntimeError: another thread is inside a GIL-released call on this context.
+        """
+        if self._ctx is NULL:
+            return
+        if not self._busy_lock.acquire(blocking=False):
+            raise RuntimeError("MtmdContext is in use by another thread; cannot close it")
+        try:
+            if self._ctx is not NULL:
+                mtmd_free(self._ctx)
+                self._ctx = NULL
+        finally:
+            self._busy_lock.release()
 
     def __enter__(self):
         return self
@@ -722,10 +761,15 @@ cdef class MtmdContext:
             <const char *>dir_bytes if dir_bytes is not None else NULL)
         cdef bytes path_bytes = path.encode('utf-8')
         cdef const char * c_path = <const char*>path_bytes
-        cdef mtmd_context * ctx = self._ctx
+        cdef mtmd_context * ctx
         cdef mtmd_helper_video * vid
-        with nogil:
-            vid = mtmd_helper_video_init(ctx, c_path, params)
+        self._enter()
+        try:
+            ctx = self._ctx
+            with nogil:
+                vid = mtmd_helper_video_init(ctx, c_path, params)
+        finally:
+            self._leave()
         return self._wrap_video(vid, path)
 
     def open_video_buffer(self, data: bytes, fps_target: float = 0.0,
@@ -747,10 +791,15 @@ cdef class MtmdContext:
         cdef bytes buf = bytes(data)
         cdef const unsigned char * c_buf = <const unsigned char *>buf
         cdef size_t n = len(buf)
-        cdef mtmd_context * ctx = self._ctx
+        cdef mtmd_context * ctx
         cdef mtmd_helper_video * vid
-        with nogil:
-            vid = mtmd_helper_video_init_from_buf(ctx, c_buf, n, params)
+        self._enter()
+        try:
+            ctx = self._ctx
+            with nogil:
+                vid = mtmd_helper_video_init_from_buf(ctx, c_buf, n, params)
+        finally:
+            self._leave()
         return self._wrap_video(vid, f"<{n}-byte buffer>")
 
     def tokenize(self, text: str, bitmaps: List[MtmdBitmap],
@@ -802,11 +851,15 @@ cdef class MtmdContext:
 
         try:
             # Perform tokenization
-            ctx_ptr = self._ctx
-            out_chunks = chunks._chunks
-            with nogil:  # image preprocessing
-                result = mtmd_tokenize(ctx_ptr, out_chunks, &input_text,
-                                       <const mtmd_bitmap**>bitmap_ptrs, n_bitmaps)
+            self._enter()
+            try:
+                ctx_ptr = self._ctx
+                out_chunks = chunks._chunks
+                with nogil:  # image preprocessing
+                    result = mtmd_tokenize(ctx_ptr, out_chunks, &input_text,
+                                           <const mtmd_bitmap**>bitmap_ptrs, n_bitmaps)
+            finally:
+                self._leave()
 
             if result != 0:
                 if result == 1:
@@ -834,12 +887,17 @@ cdef class MtmdContext:
         self._check_open()
         if chunk is None or chunk._chunk is NULL:
             raise ValueError("chunk is not initialized")
-        cdef mtmd_context * ctx_ptr = self._ctx
+        cdef mtmd_context * ctx_ptr
         cdef const mtmd_input_chunk * c_chunk = chunk._chunk
         cdef int32_t rc
-        with nogil:  # runs the vision/audio encoder
-            rc = mtmd_encode_chunk(ctx_ptr, c_chunk)
-        self._encoded_tokens = mtmd_input_chunk_get_n_tokens(chunk._chunk) if rc == 0 else 0
+        self._enter()
+        try:
+            ctx_ptr = self._ctx
+            with nogil:  # runs the vision/audio encoder
+                rc = mtmd_encode_chunk(ctx_ptr, c_chunk)
+            self._encoded_tokens = mtmd_input_chunk_get_n_tokens(chunk._chunk) if rc == 0 else 0
+        finally:
+            self._leave()
         return rc
 
     def get_output_embeddings(self, n_tokens: int, n_embd: int) -> List[List[float]]:
@@ -909,15 +967,24 @@ cdef class MtmdContext:
         cdef llama_context* ctx_ptr = llama_ctx.ptr
 
         cdef llama_pos new_n_past
-        cdef mtmd_context * mctx = self._ctx
+        cdef mtmd_context * mctx
         cdef const mtmd_input_chunks * c_chunks = chunks._chunks
         cdef llama_pos c_n_past = <llama_pos>n_past
         cdef llama_seq_id c_seq = <llama_seq_id>seq_id
         cdef int32_t c_n_batch = <int32_t>n_batch
         cdef bint c_last = logits_last
         cdef int32_t result
-        with nogil:  # encoder plus llama_decode for every chunk
-            result = mtmd_helper_eval_chunks(mctx, ctx_ptr, c_chunks, c_n_past, c_seq, c_n_batch, c_last, &new_n_past)
+        llama_ctx._enter()  # LlamaContext.close() raises until the decodes return
+        try:
+            self._enter()
+            try:
+                mctx = self._ctx
+                with nogil:  # encoder plus llama_decode for every chunk
+                    result = mtmd_helper_eval_chunks(mctx, ctx_ptr, c_chunks, c_n_past, c_seq, c_n_batch, c_last, &new_n_past)
+            finally:
+                self._leave()
+        finally:
+            llama_ctx._leave()
 
         if result != 0:
             raise RuntimeError(f"Chunk evaluation failed with error code: {result}")
@@ -1045,8 +1112,13 @@ cdef class MtmdBatch:
 
         cdef mtmd_batch * b = self._batch
         cdef int32_t result
-        with nogil:
-            result = mtmd_batch_encode(b)
+        cdef MtmdContext owner = <MtmdContext>self._ctx_ref
+        owner._enter()  # mtmd_batch_encode runs the owner's encoder
+        try:
+            with nogil:
+                result = mtmd_batch_encode(b)
+        finally:
+            owner._leave()
         if result != 0:
             raise RuntimeError(f"Batch encoding failed with error code: {result}")
 
@@ -1317,8 +1389,11 @@ cdef class MtmdAudioGenerator:
     cdef bint _prompt_done
     cdef object _llama_ctx_ref
     cdef object _mtmd_ctx_ref
+    # Non-blocking guard for the GIL-released calls, close() and reset()
+    cdef readonly object _busy_lock
 
     def __cinit__(self):
+        self._busy_lock = threading.Lock()
         self._gen = NULL
         self._lctx = NULL
         self._h_state = NULL
@@ -1347,6 +1422,33 @@ cdef class MtmdAudioGenerator:
         # the helper holds raw pointers to both contexts
         _require_mtmd(self._mtmd_ctx_ref)
         _require_llama_ctx(self._llama_ctx_ref)
+
+    cdef int _enter(self) except -1:
+        # Guard the generator and both contexts it drives; pair with _leave().
+        if not self._busy_lock.acquire(False):
+            raise RuntimeError("MtmdAudioGenerator is in use by another thread")
+        try:
+            self._check_open()
+            (<LlamaContext>self._llama_ctx_ref)._enter()
+            try:
+                (<MtmdContext>self._mtmd_ctx_ref)._enter()
+            except BaseException:
+                (<LlamaContext>self._llama_ctx_ref)._leave()
+                raise
+        except BaseException:
+            self._busy_lock.release()
+            raise
+        return 0
+
+    cdef void _leave(self):
+        (<MtmdContext>self._mtmd_ctx_ref)._leave()
+        (<LlamaContext>self._llama_ctx_ref)._leave()
+        self._busy_lock.release()
+
+    cdef int _check_idle(self) except -1:
+        if self._busy_lock.locked():
+            raise RuntimeError("MtmdAudioGenerator is in use by another thread")
+        return 0
 
     def set_input(self, prompt: str, MtmdBitmap speaker = None,
                   lang: Optional[str] = None, int top_k = 0, float top_p = 0.0,
@@ -1414,8 +1516,12 @@ cdef class MtmdAudioGenerator:
         self._h_state = NULL
         self._prompt_done = False
         cdef int32_t result
-        with nogil:
-            result = mtmd_helper_gen_audio_set_input(self._gen, &inp)
+        self._enter()
+        try:
+            with nogil:
+                result = mtmd_helper_gen_audio_set_input(self._gen, &inp)
+        finally:
+            self._leave()
         if result != 0:
             hint = " (only LFM3-Audio can continue a sequence)" if n_past > 0 else ""
             raise RuntimeError(f"Audio generator set_input failed with error code: {result}{hint}")
@@ -1451,8 +1557,12 @@ cdef class MtmdAudioGenerator:
         if <uint32_t>n_batch > llama.llama_n_batch(self._lctx):
             raise ValueError(f"n_batch={n_batch} exceeds the context's n_batch={llama.llama_n_batch(self._lctx)}")
         cdef int32_t result
-        with nogil:
-            result = mtmd_helper_gen_audio_step_prompt(self._gen, n_batch)
+        self._enter()
+        try:
+            with nogil:
+                result = mtmd_helper_gen_audio_step_prompt(self._gen, n_batch)
+        finally:
+            self._leave()
         if result < 0:
             raise RuntimeError(f"Audio generator prompt processing failed with error code: {result}")
         if result == 0:
@@ -1476,8 +1586,12 @@ cdef class MtmdAudioGenerator:
         cdef const float * h_next = NULL
         cdef cppbool stop = False
         cdef int32_t result
-        with nogil:
-            result = mtmd_helper_gen_audio_step_gen(self._gen, sampled, self._h_state, &h_next, &stop)
+        self._enter()
+        try:
+            with nogil:
+                result = mtmd_helper_gen_audio_step_gen(self._gen, sampled, self._h_state, &h_next, &stop)
+        finally:
+            self._leave()
         if result != 0:
             raise RuntimeError(f"Audio generator step_gen failed with error code: {result}")
         self._h_state = h_next
@@ -1493,8 +1607,12 @@ cdef class MtmdAudioGenerator:
         cdef const char * data = NULL
         cdef size_t data_len = 0
         cdef int32_t result
-        with nogil:
-            result = mtmd_helper_gen_audio_get_output(self._gen, &sample_rate, &data, &data_len, NULL)
+        self._enter()
+        try:
+            with nogil:
+                result = mtmd_helper_gen_audio_get_output(self._gen, &sample_rate, &data, &data_len, NULL)
+        finally:
+            self._leave()
         if result != 0:
             raise RuntimeError(f"Audio generator get_output failed with error code: {result}")
         return data[:data_len] if data_len > 0 else b""
@@ -1503,20 +1621,26 @@ cdef class MtmdAudioGenerator:
         """Vocode buffered frames now. In stream mode, call before the last get_output()."""
         self._check_open()
         cdef int32_t result
-        with nogil:
-            result = mtmd_helper_gen_audio_flush(self._gen)
+        self._enter()
+        try:
+            with nogil:
+                result = mtmd_helper_gen_audio_flush(self._gen)
+        finally:
+            self._leave()
         if result != 0:
             raise RuntimeError(f"Audio generator flush failed with error code: {result}")
 
     def reset(self) -> None:
         """Discard the current utterance."""
         self._check_open()
+        self._check_idle()
         mtmd_helper_gen_audio_reset(self._gen)
         self._h_state = NULL
         self._prompt_done = False
 
     def close(self) -> None:
         """Release the native generator. Idempotent."""
+        self._check_idle()
         if self._gen is not NULL:
             mtmd_helper_gen_audio_free(self._gen)
             self._gen = NULL

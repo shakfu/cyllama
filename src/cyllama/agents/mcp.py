@@ -5,6 +5,7 @@ Provides connectivity to MCP servers via stdio and HTTP transports,
 enabling cyllama agents to access external tools and resources.
 """
 
+import ipaddress
 import logging
 import queue
 import subprocess
@@ -38,6 +39,11 @@ DEFAULT_SHUTDOWN_TIMEOUT = 5.0
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 # Cap on pages fetched from one paginated */list call; a server repeating a cursor would loop forever.
 MAX_LIST_PAGES = 100
+# Stdout messages buffered ahead of the reader; when full, the reader stops reading the server's stdout.
+MAX_QUEUED_MESSAGES = 64
+
+# Newest first; the first is requested in initialize, any is accepted back.
+SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
 # Environment variables a stdio server inherits unless inherit_env is set;
 # the rest of the parent environment (API keys, tokens) stays out of it.
@@ -110,9 +116,26 @@ class McpServerConfig:
         elif self.transport == McpTransportType.HTTP:
             if not self.url:
                 raise ValueError(f"MCP server '{self.name}': http transport requires 'url'")
-            scheme = urllib.parse.urlsplit(self.url).scheme
-            if scheme not in ("http", "https"):
-                raise ValueError(f"MCP server '{self.name}': url must be http or https, got {scheme!r}")
+            parts = urllib.parse.urlsplit(self.url)
+            if parts.scheme not in ("http", "https"):
+                raise ValueError(f"MCP server '{self.name}': url must be http or https, got {parts.scheme!r}")
+            if parts.scheme == "http" and not _is_loopback(parts.hostname):
+                logger.warning(
+                    "MCP server '%s': plain http to %s sends requests and headers unencrypted",
+                    self.name,
+                    parts.hostname,
+                )
+
+
+def _is_loopback(host: Optional[str]) -> bool:
+    if host is None:
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 @dataclass
@@ -157,8 +180,8 @@ class McpResource:
 class McpConnectionProtocol(Protocol):
     """Structural contract for MCP transport connections.
 
-    Satisfied by :class:`McpStdioConnection` and :class:`McpHttpConnection`,
-    and any future transport (Streamable-HTTP / SSE -- the
+    Satisfied by :class:`McpStdioConnection` and :class:`McpHttpConnection`
+    (Streamable HTTP), and any future transport (the legacy HTTP+SSE
     ``McpTransportType.SSE`` enum member is reserved). Replaces the
     previous ``Union[McpStdioConnection, McpHttpConnection]`` alias so
     new transports can drop in without touching call sites.
@@ -180,15 +203,25 @@ class McpConnectionProtocol(Protocol):
     ) -> Any:
         """Send a JSON-RPC request and return its result.
 
-        Implementations may apply a transport-specific default when
-        ``timeout`` is None (stdio uses ``config.request_timeout``;
-        http uses 30s).
+        ``timeout=None`` uses ``config.request_timeout``.
         """
         ...
 
     def send_notification(self, method: str, params: Optional[Dict[str, Any]] = None) -> None:
         """Send a JSON-RPC notification (no response expected)."""
         ...
+
+
+def _server_request_reply(request: JsonRpcRequest) -> JsonRpcResponse:
+    """Reply to a server-to-client request.
+
+    The spec requires a reply to every request (``ping`` gets ``{}``). Unanswered, a
+    server waits on it. No other client feature is implemented, so the rest get -32601.
+    """
+    if request.method == "ping":
+        return JsonRpcResponse(id=request.id, result={})
+    error = JsonRpcError(code=ErrorCode.METHOD_NOT_FOUND, message=f"Method not found: {request.method}")
+    return JsonRpcResponse(id=request.id, error=error)
 
 
 class McpStdioConnection(McpConnectionProtocol):
@@ -201,8 +234,9 @@ class McpStdioConnection(McpConnectionProtocol):
         self._process: Optional["subprocess.Popen[str]"] = None
         self._request_id = 0
         self._lock = threading.Lock()
-        self._read_lock = threading.Lock()
-        self._responses: "queue.Queue[Optional[str]]" = queue.Queue()
+        self._read_lock = threading.Lock()  # one request awaits a response at a time
+        self._write_lock = threading.Lock()  # stdin is shared with the reader's replies
+        self._responses: "queue.Queue[Optional[JsonRpcResponse]]" = queue.Queue(MAX_QUEUED_MESSAGES)
         self._readers: List[threading.Thread] = []
 
     def connect(self) -> None:
@@ -239,6 +273,9 @@ class McpStdioConnection(McpConnectionProtocol):
         calling thread cannot be interrupted. Draining stderr keeps a chatty
         server from filling that pipe and blocking on its own diagnostics,
         which would stall stdin processing even while stdout is healthy.
+
+        The stdout reader answers server requests itself, so a ``ping`` sent
+        between client requests is answered. Only responses are queued.
         """
         process = self._process
         assert process is not None
@@ -257,13 +294,13 @@ class McpStdioConnection(McpConnectionProtocol):
                         while line and not line.endswith("\n"):
                             line = out_stream.readline(MAX_MESSAGE_BYTES)
                         continue
-                    self._responses.put(line)
+                    self._dispatch_line(line)
             except (ValueError, OSError):
                 pass  # pipe closed during shutdown
             except Exception:
                 logger.exception("MCP server '%s' stdout reader stopped", name)
             finally:
-                self._responses.put(None)  # EOF sentinel unblocks any waiter
+                self._put_eof()
 
         def _read_stderr() -> None:
             try:
@@ -284,6 +321,38 @@ class McpStdioConnection(McpConnectionProtocol):
             reader = threading.Thread(target=target, name=f"mcp-{name}-{suffix}", daemon=True)
             reader.start()
             self._readers.append(reader)
+
+    def _dispatch_line(self, line: str) -> None:
+        """Queue a response, answer a request, drop a notification or a non-JSON-RPC line."""
+        line = line.strip()
+        if not line:
+            return
+        try:
+            msg = parse_message(line)
+        except ValueError as e:
+            logger.warning("MCP server '%s' sent an invalid message, skipped: %s", self._config.name, e)
+            return
+        if isinstance(msg, JsonRpcResponse):
+            self._responses.put(msg)  # blocks when full: back-pressure on the server's stdout
+        elif msg.is_notification:
+            logger.debug("MCP server '%s' sent a notification, ignoring", self._config.name)
+        else:
+            try:
+                self._answer_server_request(msg)
+            except (OSError, ValueError) as e:
+                logger.warning("MCP server '%s': could not answer %s: %s", self._config.name, msg.method, e)
+
+    def _put_eof(self) -> None:
+        """Queue the EOF sentinel, dropping the oldest queued response if the queue is full."""
+        while True:
+            try:
+                self._responses.put_nowait(None)
+                return
+            except queue.Full:
+                try:
+                    self._responses.get_nowait()
+                except queue.Empty:
+                    pass
 
     def disconnect(self) -> None:
         """Stop the MCP server subprocess."""
@@ -339,8 +408,9 @@ class McpStdioConnection(McpConnectionProtocol):
 
         try:
             with self._read_lock:
-                self._process.stdin.write(request_str)
-                self._process.stdin.flush()
+                with self._write_lock:
+                    self._process.stdin.write(request_str)
+                    self._process.stdin.flush()
                 msg = self._await_response(request_id, timeout)
         except TimeoutError:
             raise  # TimeoutError subclasses OSError; don't report it as a lost connection
@@ -370,20 +440,12 @@ class McpStdioConnection(McpConnectionProtocol):
             if remaining <= 0:
                 raise TimeoutError(f"MCP server '{self._config.name}' did not respond within {timeout}s")
             try:
-                line = self._responses.get(timeout=remaining)
+                msg = self._responses.get(timeout=remaining)
             except queue.Empty:
                 raise TimeoutError(f"MCP server '{self._config.name}' did not respond within {timeout}s") from None
-            if line is None:
+            if msg is None:
+                self._put_eof()  # keep the connection marked closed for the next caller
                 raise RuntimeError(f"MCP server '{self._config.name}' closed connection")
-            if not line.strip():
-                continue
-            msg = parse_message(line.strip())
-            if not isinstance(msg, JsonRpcResponse):
-                if not msg.is_notification:
-                    self._answer_server_request(msg)
-                else:
-                    logger.debug("MCP server '%s' sent a notification, ignoring", self._config.name)
-                continue
             if msg.id != request_id:
                 logger.debug(
                     "MCP server '%s' sent a response for id %s while awaiting %s, discarding",
@@ -395,19 +457,14 @@ class McpStdioConnection(McpConnectionProtocol):
             return msg
 
     def _answer_server_request(self, request: JsonRpcRequest) -> None:
-        """Reply to a server-to-client request; the caller holds _read_lock.
-
-        The spec requires a reply to every request (``ping`` gets ``{}``). Unanswered, a
-        server waits on it. No other client feature is implemented, so the rest get -32601.
-        """
-        if request.method == "ping":
-            reply = JsonRpcResponse(id=request.id, result={})
-        else:
-            error = JsonRpcError(code=ErrorCode.METHOD_NOT_FOUND, message=f"Method not found: {request.method}")
-            reply = JsonRpcResponse(id=request.id, error=error)
-        assert self._process is not None and self._process.stdin is not None
-        self._process.stdin.write(serialize_message(reply) + "\n")
-        self._process.stdin.flush()
+        """Reply to a server-to-client request from the stdout reader thread."""
+        reply = _server_request_reply(request)
+        process = self._process
+        if process is None or process.stdin is None:
+            return
+        with self._write_lock:
+            process.stdin.write(serialize_message(reply) + "\n")
+            process.stdin.flush()
 
     def send_notification(self, method: str, params: Optional[Dict[str, Any]] = None) -> None:
         """Send a notification (no response expected)."""
@@ -421,7 +478,7 @@ class McpStdioConnection(McpConnectionProtocol):
         request_str = serialize_message(request) + "\n"
 
         try:
-            with self._read_lock:
+            with self._write_lock:
                 self._process.stdin.write(request_str)
                 self._process.stdin.flush()
         except (BrokenPipeError, OSError) as e:
@@ -430,27 +487,71 @@ class McpStdioConnection(McpConnectionProtocol):
 
 class McpHttpConnection(McpConnectionProtocol):
     """
-    MCP connection over HTTP.
+    MCP connection over Streamable HTTP (MCP spec 2025-06-18, basic/transports).
+
+    Each message is a POST. A request's reply is one JSON body or an SSE
+    stream. The session id and protocol version from ``initialize`` go on
+    every later request. The optional GET stream for server-initiated
+    messages is not opened, and an interrupted SSE stream is not resumed.
     """
 
     def __init__(self, config: McpServerConfig) -> None:
         self._config = config
         self._request_id = 0
         self._lock = threading.Lock()
+        self._session_id: Optional[str] = None
+        self._protocol_version: Optional[str] = None
 
     def connect(self) -> None:
-        """Verify HTTP endpoint is reachable."""
-        # Just verify the URL is valid
+        """No-op: the session starts with the ``initialize`` request."""
         logger.info("Connecting to MCP HTTP server '%s' at %s", self._config.name, self._config.url)
 
     def disconnect(self) -> None:
-        """No-op for HTTP connections."""
-        pass
+        """End the session with DELETE, if the server assigned one. Safe to call repeatedly."""
+        if self._session_id is None or not self._config.url:
+            return
+        req = urllib.request.Request(self._config.url, headers=self._headers(), method="DELETE")
+        self._session_id = None
+        self._protocol_version = None
+        try:
+            with _HTTP_OPENER.open(req, timeout=self._config.shutdown_timeout):
+                pass
+        except urllib.error.HTTPError as e:
+            if e.code != 405:  # 405: the server does not let clients end sessions
+                logger.warning("MCP server '%s': session DELETE failed: %s", self._config.name, e)
+        except (urllib.error.URLError, OSError) as e:
+            logger.warning("MCP server '%s': session DELETE failed: %s", self._config.name, e)
 
     def _next_id(self) -> int:
         with self._lock:
             self._request_id += 1
             return self._request_id
+
+    def _headers(self) -> Dict[str, str]:
+        headers = dict(self._config.headers or {})
+        headers["Content-Type"] = "application/json"
+        headers["Accept"] = "application/json, text/event-stream"
+        if self._session_id:
+            headers["Mcp-Session-Id"] = self._session_id
+        if self._protocol_version:
+            headers["MCP-Protocol-Version"] = self._protocol_version
+        return headers
+
+    def _post(self, msg: Any, timeout: float) -> Any:
+        """POST one JSON-RPC message; return the open response."""
+        if not self._config.url:
+            raise RuntimeError(f"MCP server '{self._config.name}': http transport requires url")
+        data = serialize_message(msg).encode("utf-8")
+        req = urllib.request.Request(self._config.url, data=data, headers=self._headers(), method="POST")
+        try:
+            return _HTTP_OPENER.open(req, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            if e.code == 404 and self._session_id:
+                self._session_id = None
+                raise RuntimeError(f"MCP server '{self._config.name}' ended the session (HTTP 404); reconnect") from e
+            raise RuntimeError(f"MCP HTTP error: {e}") from e
+        except urllib.error.URLError as e:
+            raise RuntimeError(f"MCP HTTP error: {e}") from e
 
     def send_request(
         self,
@@ -458,64 +559,101 @@ class McpHttpConnection(McpConnectionProtocol):
         params: Optional[Dict[str, Any]] = None,
         timeout: Optional[float] = None,
     ) -> Any:
-        """Send a JSON-RPC request over HTTP.
-
-        ``timeout=None`` defaults to 30 seconds. Signature widened from
-        ``float = 30.0`` to ``Optional[float] = None`` so it conforms
-        to :class:`McpConnectionProtocol`.
-        """
-        if not self._config.url:
-            raise RuntimeError(f"MCP server '{self._config.name}': http transport requires url")
+        """Send a JSON-RPC request over HTTP; ``timeout=None`` uses ``config.request_timeout``."""
         if timeout is None:
-            timeout = 30.0
+            timeout = self._config.request_timeout
+        if method == "initialize":
+            self._session_id = None  # a new session starts without the old id
+            self._protocol_version = None
         request_id = self._next_id()
-        request = JsonRpcRequest(method=method, params=params, id=request_id)
-        request_str = serialize_message(request)
-
         logger.debug("MCP HTTP request to '%s': %s", self._config.name, method)
 
-        headers = {"Content-Type": "application/json"}
-        if self._config.headers:
-            headers.update(self._config.headers)
-
-        req = urllib.request.Request(self._config.url, data=request_str.encode("utf-8"), headers=headers, method="POST")
-
-        try:
-            with _HTTP_OPENER.open(req, timeout=timeout) as response:
-                body = response.read(MAX_MESSAGE_BYTES + 1)
-        except urllib.error.URLError as e:
-            raise RuntimeError(f"MCP HTTP error: {e}")
-        if len(body) > MAX_MESSAGE_BYTES:
-            raise RuntimeError(f"MCP HTTP response from '{self._config.name}' exceeds {MAX_MESSAGE_BYTES} bytes")
-        response_str = body.decode("utf-8")
-
-        msg = parse_message(response_str)
-        if not isinstance(msg, JsonRpcResponse):
-            raise RuntimeError(f"Expected response, got: {type(msg)}")
+        deadline = time.monotonic() + timeout
+        with self._post(JsonRpcRequest(method=method, params=params, id=request_id), timeout) as response:
+            if response.headers.get_content_type() == "text/event-stream":
+                msg = self._read_sse(response, request_id, deadline)
+            else:
+                msg = self._read_json(response)
+            if method == "initialize" and not msg.error:
+                self._start_session(response.headers.get("Mcp-Session-Id"), msg.result)
 
         if msg.error:
             raise RuntimeError(f"MCP error from '{self._config.name}': {msg.error.message} (code: {msg.error.code})")
 
         return msg.result
 
+    def _start_session(self, session_id: Optional[str], result: Any) -> None:
+        if session_id is not None:
+            # The spec limits session ids to visible ASCII; anything else could split the header.
+            if not session_id or not all(0x21 <= ord(c) <= 0x7E for c in session_id):
+                raise RuntimeError(f"MCP server '{self._config.name}' sent an invalid Mcp-Session-Id")
+            self._session_id = session_id
+        version = result.get("protocolVersion") if isinstance(result, dict) else None
+        if version in SUPPORTED_PROTOCOL_VERSIONS:
+            self._protocol_version = version
+
+    def _read_json(self, response: Any) -> JsonRpcResponse:
+        body = response.read(MAX_MESSAGE_BYTES + 1)
+        if len(body) > MAX_MESSAGE_BYTES:
+            raise RuntimeError(f"MCP HTTP response from '{self._config.name}' exceeds {MAX_MESSAGE_BYTES} bytes")
+        msg = parse_message(body.decode("utf-8"))
+        if not isinstance(msg, JsonRpcResponse):
+            raise RuntimeError(f"Expected response, got: {type(msg)}")
+        return msg
+
+    def _read_sse(self, response: Any, request_id: int, deadline: float) -> JsonRpcResponse:
+        """Read SSE events until the response to ``request_id``; answer server requests on the way."""
+        data: List[str] = []
+        size = 0
+        while time.monotonic() < deadline:
+            line = response.readline(MAX_MESSAGE_BYTES + 1)
+            if not line:
+                raise RuntimeError(
+                    f"MCP server '{self._config.name}' closed the SSE stream before answering request {request_id}"
+                )
+            size += len(line)
+            if size > MAX_MESSAGE_BYTES:
+                raise RuntimeError(f"MCP SSE event from '{self._config.name}' exceeds {MAX_MESSAGE_BYTES} bytes")
+            text = line.decode("utf-8").rstrip("\r\n")
+            if text:
+                field, _, value = text.partition(":")
+                if field == "data":
+                    data.append(value[1:] if value.startswith(" ") else value)
+                continue  # event, id, retry and ":" comments are not used
+            if data:  # a blank line ends the event
+                msg = self._sse_message("\n".join(data), request_id)
+                if msg is not None:
+                    return msg
+            data, size = [], 0
+        raise TimeoutError(f"MCP server '{self._config.name}' did not respond within the timeout")
+
+    def _sse_message(self, data: str, request_id: int) -> Optional[JsonRpcResponse]:
+        try:
+            msg = parse_message(data)
+        except ValueError as e:
+            logger.warning("MCP server '%s' sent an invalid SSE message, skipped: %s", self._config.name, e)
+            return None
+        if isinstance(msg, JsonRpcResponse):
+            if msg.id == request_id:
+                return msg
+            logger.debug("MCP server '%s' sent a response for id %s, discarding", self._config.name, msg.id)
+        elif not msg.is_notification:
+            self._send_one_way(_server_request_reply(msg))
+        return None
+
+    def _send_one_way(self, msg: Any) -> None:
+        """POST a notification or a reply; the server answers 202 with no body."""
+        try:
+            with self._post(msg, timeout=10.0):
+                pass
+        except RuntimeError as e:
+            logger.warning("MCP message to '%s' failed: %s", self._config.name, e)
+
     def send_notification(self, method: str, params: Optional[Dict[str, Any]] = None) -> None:
         """Send a notification over HTTP."""
         if not self._config.url:
             raise RuntimeError(f"MCP server '{self._config.name}': http transport requires url")
-        request = JsonRpcRequest(method=method, params=params, id=None)
-        request_str = serialize_message(request)
-
-        headers = {"Content-Type": "application/json"}
-        if self._config.headers:
-            headers.update(self._config.headers)
-
-        req = urllib.request.Request(self._config.url, data=request_str.encode("utf-8"), headers=headers, method="POST")
-
-        try:
-            with _HTTP_OPENER.open(req, timeout=10.0):
-                pass  # Ignore response for notifications
-        except urllib.error.URLError as e:
-            logger.warning("MCP notification failed: %s", e)
+        self._send_one_way(JsonRpcRequest(method=method, params=params, id=None))
 
 
 # Backwards-compatible alias. New code should reference
@@ -610,15 +748,21 @@ class McpClient:
 
     def _initialize_connection(self, name: str, conn: McpConnection) -> None:
         """Perform MCP initialization handshake."""
+        from .. import __version__
+
         result = conn.send_request(
             "initialize",
             {
-                "protocolVersion": "2024-11-05",
+                "protocolVersion": SUPPORTED_PROTOCOL_VERSIONS[0],
                 # No client features: declaring roots obliged us to answer roots/list, which we cannot.
                 "capabilities": {},
-                "clientInfo": {"name": "cyllama", "version": "0.1.10"},
+                "clientInfo": {"name": "cyllama", "version": __version__},
             },
         )
+        version = result.get("protocolVersion")
+        if version not in SUPPORTED_PROTOCOL_VERSIONS:
+            # The spec says a client SHOULD disconnect from a version it does not support.
+            raise RuntimeError(f"MCP server '{name}' negotiated unsupported protocol version {version!r}")
         logger.info("MCP server '%s' initialized: %s", name, result.get("serverInfo", {}))
 
         # Send initialized notification

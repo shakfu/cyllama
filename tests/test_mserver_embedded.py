@@ -413,15 +413,11 @@ class TestPythonServer:
         mock_slot.task_id = None
         mock_slot.process_and_generate.return_value = " Hello there!"
         mock_slot.finish_reason = "stop"
+        # usage comes from the tokens the slot decoded and sampled
+        mock_slot.n_prompt_tokens = 3
+        mock_slot.n_generated = 2
 
         server.slots = [mock_slot]
-
-        # Mock vocab for token counting
-        mock_vocab = mock_model.get_vocab()
-        mock_vocab.tokenize.side_effect = [
-            [1, 2, 3],  # prompt tokens
-            [10, 20],  # completion tokens
-        ]
 
         messages = [ChatMessage(role="user", content="Hello")]
         request = ChatRequest(messages=messages, max_tokens=10)
@@ -661,7 +657,9 @@ class TestEmbeddingsEndpoint:
         handle_embeddings = handler_class._handle_embeddings.__get__(handler)
         handle_embeddings({"input": 12345})
 
-        handler._send_error.assert_called_once_with(400, "Invalid 'input' field: must be string or list of strings")
+        handler._send_error.assert_called_once_with(
+            400, "'input' must be a string, an array of token ids, or a non-empty array of these"
+        )
 
     def test_embeddings_custom_model_name(self, embedding_config, mock_embedder):
         """Test embeddings response includes custom model name."""
@@ -844,6 +842,7 @@ class TestRequestValidation:
         mock_slot.is_processing = False
         mock_slot.task_id = None
         mock_slot.process_and_generate.return_value = "Hello STOP world"
+        mock_slot.n_prompt_tokens, mock_slot.n_generated = 2, 1
         server.slots = [mock_slot]
 
         vocab = Mock()

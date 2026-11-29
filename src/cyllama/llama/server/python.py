@@ -227,43 +227,58 @@ class _Events:
             self._source.close()
 
 
-def sse_chunks(model: str, pieces: Generator[str, None, Optional[str]]) -> _Events:
+def split_finish(value: Any) -> Tuple[str, Optional[Dict[str, int]]]:
+    """(finish_reason, usage) from a generation's return value: a reason, a (reason, usage) pair, or None."""
+    if isinstance(value, tuple):
+        return value[0] or "stop", value[1]
+    return value or "stop", None
+
+
+def slot_usage(slot: "ServerSlot") -> Dict[str, int]:
+    """OpenAI ``usage`` for the slot's last generation, from the tokens it decoded and sampled."""
+    n_prompt, n_gen = slot.n_prompt_tokens, slot.n_generated
+    return {"prompt_tokens": n_prompt, "completion_tokens": n_gen, "total_tokens": n_prompt + n_gen}
+
+
+def sse_chunks(model: str, pieces: Generator[str, None, Any], include_usage: bool = False) -> _Events:
     """Encode `pieces` as OpenAI chat.completion.chunk server-sent events, then [DONE]. Closing it closes `pieces`.
 
     Runs `pieces` to its first item before returning, so an error raised before
     any text (no free slot, prompt too long) raises here, before the 200 status
     line is sent; llama-server also answers such errors as a plain response.
-    The final chunk's ``finish_reason`` is the value `pieces` returns, or "stop".
+    The final chunk's ``finish_reason`` comes from the value `pieces` returns (see
+    :func:`split_finish`). With `include_usage`, a last chunk with empty ``choices``
+    carries the usage, as OpenAI's ``stream_options.include_usage`` and llama-server do.
     """
     source = _Primed(pieces)
-    return _Events(_sse_events(model, source), source)
+    return _Events(_sse_events(model, source, include_usage), source)
 
 
-def _sse_events(model: str, pieces: _Primed) -> Generator[bytes, None, None]:
+def _sse_events(model: str, pieces: _Primed, include_usage: bool = False) -> Generator[bytes, None, None]:
     chunk_id = f"chatcmpl-{uuid.uuid4()}"
     created = int(time.time())
 
-    def event(delta: Dict[str, str], finish_reason: Optional[str] = None) -> bytes:
-        chunk = {
-            "id": chunk_id,
-            "object": "chat.completion.chunk",
-            "created": created,
-            "model": model,
-            "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
-        }
-        return b"data: " + json.dumps(chunk).encode("utf-8") + b"\n\n"
+    def encode(chunk: Dict[str, Any]) -> bytes:
+        head = {"id": chunk_id, "object": "chat.completion.chunk", "created": created, "model": model}
+        return b"data: " + json.dumps({**head, **chunk}).encode("utf-8") + b"\n\n"
 
-    reason = None
+    def event(delta: Dict[str, str], finish_reason: Optional[str] = None) -> bytes:
+        return encode({"choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}]})
+
+    value = None
     with closing(pieces):
         yield event({"role": "assistant"})
         while True:
             try:
                 piece = next(pieces)
             except StopIteration as done:
-                reason = done.value
+                value = done.value
                 break
             yield event({"content": piece})
-    yield event({}, reason or "stop")
+    reason, usage = split_finish(value)
+    yield event({}, reason)
+    if include_usage:
+        yield encode({"choices": [], "usage": usage or {}})
     yield b"data: [DONE]\n\n"
 
 
@@ -355,6 +370,47 @@ def _reject_unsupported(data: Dict[str, Any]) -> None:
             raise RequestError(f"{field_name} is not supported by this server; use LlamaServer (upstream llama-server)")
 
 
+def _is_token_list(value: Any) -> bool:
+    return (
+        isinstance(value, list) and bool(value) and all(isinstance(t, int) and not isinstance(t, bool) for t in value)
+    )
+
+
+def parse_embedding_input(data: Any) -> List[Union[str, List[int]]]:
+    """The prompts of an embeddings body: strings, or token-id lists embedded as given (llama-server)."""
+    if not isinstance(data, dict):
+        raise RequestError("request body must be a JSON object")
+    value = data.get("input")
+    if value is None:
+        raise RequestError("Missing 'input' field")
+    if isinstance(value, str) or _is_token_list(value):
+        return [value]
+    if not isinstance(value, list) or not value:
+        raise RequestError("'input' must be a string, an array of token ids, or a non-empty array of these")
+    for i, item in enumerate(value):
+        if not (isinstance(item, str) or _is_token_list(item)):
+            raise RequestError(f"input[{i}] must be a string or a non-empty array of token ids")
+    return value
+
+
+def embeddings_response(embedder: "Embedder", lock: Any, data: Any, model_alias: str) -> Dict[str, Any]:
+    """The OpenAI /v1/embeddings response for `data`; raises :class:`RequestError` on a bad body."""
+    inputs = parse_embedding_input(data)
+    model = data.get("model", model_alias)
+    with lock:
+        try:
+            infos = [embedder.embed_tokens(x) if isinstance(x, list) else embedder.embed_with_info(x) for x in inputs]
+        except ValueError as e:  # embed_tokens: token id outside the vocabulary
+            raise RequestError(str(e)) from None
+    total = sum(info.token_count for info in infos)
+    return {
+        "object": "list",
+        "data": [{"object": "embedding", "embedding": info.embedding, "index": i} for i, info in enumerate(infos)],
+        "model": model,
+        "usage": {"prompt_tokens": total, "total_tokens": total},
+    }
+
+
 def parse_chat_request(data: Any, config: ServerConfig) -> "ChatRequest":
     """Validate an OpenAI chat-completion body; raise :class:`RequestError` naming the bad field."""
     if not isinstance(data, dict):
@@ -367,7 +423,9 @@ def parse_chat_request(data: Any, config: ServerConfig) -> "ChatRequest":
     for i, msg in enumerate(raw):
         if not isinstance(msg, dict) or not isinstance(msg.get("role"), str):
             raise RequestError(f"messages[{i}] must be an object with a string role")
-        messages.append(ChatMessage(role=msg["role"], content=_content_text(msg.get("content", ""), i)))
+        content = msg.get("content")
+        # null content is valid on an assistant message that carries tool_calls
+        messages.append(ChatMessage(role=msg["role"], content="" if content is None else _content_text(content, i)))
 
     max_tokens = data.get("max_tokens", data.get("max_completion_tokens"))
     if max_tokens is not None and (isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1):
@@ -384,6 +442,12 @@ def parse_chat_request(data: Any, config: ServerConfig) -> "ChatRequest":
     stream = data.get("stream", False)
     if not isinstance(stream, bool):
         raise RequestError("stream must be a boolean")
+    options = data.get("stream_options")
+    if options is not None and not isinstance(options, dict):
+        raise RequestError("stream_options must be an object")
+    include_usage = (options or {}).get("include_usage", False)
+    if not isinstance(include_usage, bool):
+        raise RequestError("stream_options.include_usage must be a boolean")
     seed = data.get("seed")
     if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 2**32 - 1):
         raise RequestError("seed must be an integer in [0, 2**32 - 1)")
@@ -401,6 +465,7 @@ def parse_chat_request(data: Any, config: ServerConfig) -> "ChatRequest":
         stream=stream,
         stop=stop,
         seed=seed,
+        include_usage=include_usage,
     )
 
 
@@ -425,6 +490,7 @@ class ChatRequest:
     stream: bool = False
     stop: Optional[List[str]] = None
     seed: Optional[int] = None
+    include_usage: bool = False  # stream_options.include_usage
 
 
 @dataclass
@@ -481,6 +547,9 @@ class ServerSlot:
         self.response_text = ""
         # "length" when the last stream() ran out of max_tokens or context, else "stop"
         self.finish_reason = "stop"
+        # Tokens the last stream() decoded from the prompt and sampled, for usage
+        self.n_prompt_tokens = 0
+        self.n_generated = 0
 
     def _build_sampler(
         self,
@@ -507,6 +576,7 @@ class ServerSlot:
         self.generated_tokens.clear()
         self.response_text = ""
         self.finish_reason = "stop"
+        self.n_prompt_tokens = self.n_generated = 0
         # Reset the context state. The next prompt decodes from position 0, which
         # llama_decode rejects while the previous request's KV entries remain.
         self.context.n_tokens = 0
@@ -545,6 +615,7 @@ class ServerSlot:
         vocab = self.model.get_vocab()
         prompt_tokens = vocab.tokenize(prompt, add_special=True, parse_special=True)
         self.finish_reason = "stop"
+        self.n_prompt_tokens, self.n_generated = len(prompt_tokens), 0
         if not prompt_tokens:
             return self.finish_reason
         if len(prompt_tokens) >= self.config.n_ctx:
@@ -559,6 +630,7 @@ class ServerSlot:
         n = 0
         for token in sample_tokens(context, self.sampler, vocab, len(prompt_tokens), max_tokens):
             n += 1
+            self.n_generated = n  # also counts when a stop string closes the generator here
             piece = decoder.decode(token)
             if piece:
                 yield piece
@@ -698,12 +770,6 @@ class PythonServer:
             reason = resolve_finish_reason(slot.finish_reason, truncated != generated_text)
             generated_text = truncated
 
-            # Estimate token counts (simplified)
-            assert self.model is not None
-            vocab = self.model.get_vocab()
-            prompt_tokens = len(vocab.tokenize(prompt, add_special=True, parse_special=True))
-            completion_tokens = len(vocab.tokenize(generated_text, add_special=False, parse_special=False))
-
             # Create response
             choice = ChatChoice(
                 index=0, message=ChatMessage(role="assistant", content=generated_text), finish_reason=reason
@@ -713,11 +779,7 @@ class PythonServer:
                 id=task_id,
                 model=request.model,
                 choices=[choice],
-                usage={
-                    "prompt_tokens": prompt_tokens,
-                    "completion_tokens": completion_tokens,
-                    "total_tokens": prompt_tokens + completion_tokens,
-                },
+                usage=slot_usage(slot),
             )
 
             return response
@@ -725,8 +787,8 @@ class PythonServer:
         finally:
             self._release_slot(slot)
 
-    def stream_chat_completion(self, request: ChatRequest) -> Generator[str, None, str]:
-        """Yield generated text for `request`; return its finish_reason. Closing the generator frees the slot."""
+    def stream_chat_completion(self, request: ChatRequest) -> Generator[str, None, Tuple[str, Dict[str, int]]]:
+        """Yield generated text for `request`; return (finish_reason, usage). Closing the generator frees the slot."""
         slot = self._acquire_slot()
         try:
             slot.task_id = str(uuid.uuid4())
@@ -734,7 +796,7 @@ class PythonServer:
             prompt = self._messages_to_prompt(request.messages)
             with closing(slot.stream(prompt, request.max_tokens or self.config.n_ctx, request)) as pieces:
                 stopped = yield from stop_at(pieces, request.stop)
-            return resolve_finish_reason(slot.finish_reason, stopped)
+            return resolve_finish_reason(slot.finish_reason, stopped), slot_usage(slot)
         finally:
             self._release_slot(slot)
 
@@ -909,7 +971,7 @@ class PythonServer:
                     request = parse_chat_request(data, server_instance.config)
 
                     if request.stream:
-                        self._stream(server_instance.stream_chat_completion(request), request.model)
+                        self._stream(server_instance.stream_chat_completion(request), request)
                         return
 
                     # Process request
@@ -944,10 +1006,10 @@ class PythonServer:
                     server_instance.logger.error(f"Chat completion error: {e}")
                     self._send_error(500, "Internal Server Error")
 
-            def _stream(self, pieces: Generator[str, None, Optional[str]], model: str) -> None:
+            def _stream(self, pieces: Generator[str, None, Any], request: ChatRequest) -> None:
                 """Send `pieces` as server-sent events; the connection closes at the end."""
                 # Raises SlotsBusy or RequestError before the status line is sent.
-                events = sse_chunks(model, pieces)
+                events = sse_chunks(request.model, pieces, request.include_usage)
                 with closing(events):
                     self.close_connection = True  # the body has no length, so its end is the close
                     try:
@@ -971,53 +1033,17 @@ class PythonServer:
                     return
 
                 try:
-                    input_data = data.get("input")
-                    if input_data is None:
-                        self._send_error(400, "Missing 'input' field")
-                        return
-
-                    # Normalize input to list of strings
-                    if isinstance(input_data, str):
-                        texts = [input_data]
-                    elif isinstance(input_data, list):
-                        texts = [str(t) for t in input_data]
-                    else:
-                        self._send_error(400, "Invalid 'input' field: must be string or list of strings")
-                        return
-
-                    embedder = server_instance.embedder
-                    model_name = data.get("model", server_instance.config.model_alias)
-
-                    # Generate embeddings
-                    results = []
-                    total_tokens = 0
-                    with server_instance._embed_lock:
-                        infos = [embedder.embed_with_info(text) for text in texts]
-                    for i, result in enumerate(infos):
-                        results.append(
-                            {
-                                "object": "embedding",
-                                "embedding": result.embedding,
-                                "index": i,
-                            }
-                        )
-                        total_tokens += result.token_count
-
-                    response_data = {
-                        "object": "list",
-                        "data": results,
-                        "model": model_name,
-                        "usage": {
-                            "prompt_tokens": total_tokens,
-                            "total_tokens": total_tokens,
-                        },
-                    }
-
-                    self._send_json_response(response_data)
-
+                    payload = embeddings_response(
+                        server_instance.embedder, server_instance._embed_lock, data, server_instance.config.model_alias
+                    )
+                except RequestError as e:
+                    self._send_error(400, str(e))
+                    return
                 except Exception as e:
                     server_instance.logger.error(f"Embeddings error: {e}")
                     self._send_error(500, "Internal Server Error")
+                    return
+                self._send_json_response(payload)
 
         return RequestHandler
 

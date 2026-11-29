@@ -703,9 +703,10 @@ Use tools when needed, then provide a helpful final answer based on the results.
         except ToolArgumentError as e:
             # Surface schema-violation details verbatim so the LLM can fix
             # the call on the next iteration.
-            return f"Tool argument error: {e.message}", None
+            return f"Error: {e}", None
         except Exception as e:
-            return f"Tool execution error: {str(e)}", None
+            # ReActAgent's format; ACP marks a call failed by the "Error" prefix
+            return f"Error: Tool execution failed - {e}", None
 
     def add_tool(self, tool: Tool) -> None:
         """

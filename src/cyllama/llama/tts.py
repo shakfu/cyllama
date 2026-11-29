@@ -423,9 +423,7 @@ lovely<|t_0.56|><|code_start|><|634|><|596|><|1766|><|1556|><|1306|><|1285|><|14
             # This is the token id that always precedes a new word (matches C++ line 892)
             next_token_uses_guide_token = new_token_id == self.guide_token_id
 
-            # Accept the sampled token (matches C++ line 894)
-            self.sampler.accept(new_token_id)
-
+            # sample() already accepted the sampled token; accepting again double-counts it
             codes.append(new_token_id)
 
             # Count audio codes as we generate them

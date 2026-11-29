@@ -21,12 +21,13 @@ are checked against the schema by unit tests.
 import logging
 import os
 import sys
+import threading
 import uuid
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Callable, Dict, List, Optional, cast
 
-from .jsonrpc import JsonRpcServer, StdioTransport
+from .jsonrpc import ErrorCode, JsonRpcMessage, JsonRpcRequest, JsonRpcServer, RpcError, StdioTransport
 from .mcp import McpClient, McpServerConfig, McpTransportType
 from .react import ReActAgent
 from .session import Session, create_session_store
@@ -190,6 +191,22 @@ def _mcp_configs(servers: List[Dict[str, Any]]) -> List[McpServerConfig]:
     return configs
 
 
+class _PromptCountingTransport(StdioTransport):
+    """StdioTransport that reports each session/prompt as it is read, before it is queued."""
+
+    def __init__(self, on_prompt: Callable[[str], None], **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._on_prompt = on_prompt
+
+    def read_message(self) -> Optional[JsonRpcMessage]:
+        msg = super().read_message()
+        if isinstance(msg, JsonRpcRequest) and msg.method == "session/prompt" and not msg.is_notification:
+            params = msg.params if isinstance(msg.params, dict) else {}
+            if isinstance(params.get("sessionId"), str):
+                self._on_prompt(params["sessionId"])
+        return msg
+
+
 class ACPAgent:
     """
     ACP-compliant agent that can be spawned by editors.
@@ -248,6 +265,10 @@ class ACPAgent:
         self._current_session: Optional[Session] = None  # the prompt turn's copy, saved when the turn ends
         self._current_tool_call_id: Optional[str] = None
         self._cancelled = False
+        # Per session: prompts read but not started, and how many of those a cancel covers
+        self._queued_prompts: Dict[str, int] = {}
+        self._cancelled_queued: Dict[str, int] = {}
+        self._state_lock = threading.Lock()
 
         self._modes = {
             "default": {"id": "default", "name": "Default", "description": "Standard assistant mode"},
@@ -331,6 +352,10 @@ class ACPAgent:
 
             def write_file(path: str, content: str) -> str:
                 """Create a new file in the editor's workspace."""
+                try:
+                    self._abs_path(path)  # refuse before asking the user
+                except PermissionError as e:
+                    return f"Error: {e}"
                 refusal = self._refuse_existing(path)
                 if refusal:
                     return refusal
@@ -408,8 +433,21 @@ class ACPAgent:
         return str((session.metadata.get("cwd") if session else None) or os.getcwd())
 
     def _abs_path(self, path: str) -> str:
-        """``path`` made absolute against the session's cwd; ACP requires absolute paths."""
-        return os.path.normpath(path if os.path.isabs(path) else os.path.join(self._session_cwd(), path))
+        """``path`` made absolute against the session's cwd; ACP requires absolute paths.
+
+        Raises:
+            PermissionError: ``path`` resolves outside the session cwd (symlinks and ``..`` followed)
+        """
+        cwd = self._session_cwd()
+        full = os.path.normpath(path if os.path.isabs(path) else os.path.join(cwd, path))
+        root = os.path.realpath(cwd)
+        try:
+            inside = os.path.commonpath([root, os.path.realpath(full)]) == root
+        except ValueError:  # different drives on Windows
+            inside = False
+        if not inside:
+            raise PermissionError(f"{path} is outside the session directory {cwd}")
+        return full
 
     def _acp_read_text(self, path: str) -> str:
         """Read a file through the editor; raise on failure."""
@@ -684,11 +722,11 @@ class ACPAgent:
         """Handle session/load: replay the conversation as session/update notifications, then reply."""
         session_id = params.get("sessionId")
         if not session_id:
-            raise ValueError("sessionId is required")
+            raise RpcError(ErrorCode.INVALID_PARAMS, "sessionId is required")
 
         session = self._session_store.load(session_id)
         if not session:
-            raise ValueError(f"Session not found: {session_id}")
+            raise RpcError(ErrorCode.SESSION_NOT_FOUND, f"Session not found: {session_id}")
         if params.get("cwd"):
             session.metadata["cwd"] = params["cwd"]
             self._session_store.save(session)
@@ -707,14 +745,14 @@ class ACPAgent:
         mode_id = params.get("modeId")
 
         if not session_id or not mode_id:
-            raise ValueError("sessionId and modeId are required")
+            raise RpcError(ErrorCode.INVALID_PARAMS, "sessionId and modeId are required")
 
         session = self._session_store.load(session_id)
         if not session:
-            raise ValueError(f"Session not found: {session_id}")
+            raise RpcError(ErrorCode.SESSION_NOT_FOUND, f"Session not found: {session_id}")
 
         if mode_id not in self._modes:
-            raise ValueError(f"Unknown mode: {mode_id}")
+            raise RpcError(ErrorCode.INVALID_PARAMS, f"Unknown mode: {mode_id}")
 
         session.mode_id = mode_id
         self._session_store.save(session)
@@ -723,24 +761,31 @@ class ACPAgent:
     def _handle_session_prompt(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Handle session/prompt request."""
         session_id = params.get("sessionId")
-        if not session_id:
-            raise ValueError("sessionId is required")
-
-        session = self._session_store.load(session_id)
-        if not session:
-            raise ValueError(f"Session not found: {session_id}")
-
-        task = _prompt_text(params.get("prompt", []) or [])
-        if not task:
-            raise ValueError("No text content provided")
-
-        session.add_message("user", task)
-        self._session_store.save(session)
-
-        self._current_session_id = session_id
-        self._current_session = session
-        self._cancelled = False
+        with self._state_lock:
+            if self._queued_prompts.get(session_id):
+                self._queued_prompts[session_id] -= 1
+                if self._cancelled_queued.get(session_id):
+                    self._cancelled_queued[session_id] -= 1
+                    return {"stopReason": StopReason.CANCELLED.value}
+            # Set under the lock so a cancel from now on reaches this turn
+            self._current_session_id = session_id
+            self._cancelled = False
         try:
+            if not session_id:
+                raise RpcError(ErrorCode.INVALID_PARAMS, "sessionId is required")
+
+            session = self._session_store.load(session_id)
+            if not session:
+                raise RpcError(ErrorCode.SESSION_NOT_FOUND, f"Session not found: {session_id}")
+
+            task = _prompt_text(params.get("prompt", []) or [])
+            if not task:
+                raise RpcError(ErrorCode.INVALID_PARAMS, "No text content provided")
+
+            session.add_message("user", task)
+            self._session_store.save(session)
+
+            self._current_session = session
             stop_reason = self._process_prompt(session, task)
         finally:
             self._current_session_id = None
@@ -754,10 +799,18 @@ class ACPAgent:
         inner_agent = self._create_inner_agent(session)
         prefix = f"call_{uuid.uuid4().hex[:8]}"
         n_calls = 0
+        open_call: Optional[str] = None  # tool call sent as in_progress, not yet finished
+
+        def _cancelled() -> StopReason:
+            if open_call is not None:
+                # ToolCallStatus has no "cancelled"; close the call so the client stops showing it running
+                call = ToolCallUpdate(tool_call_id=open_call, status=ToolCallStatus.FAILED)
+                self._send_update(SessionUpdate.tool_call(session.id, call, first=False))
+            return StopReason.CANCELLED
 
         for event in inner_agent.stream(self._with_history(session, task)):
             if self._cancelled:
-                return StopReason.CANCELLED
+                return _cancelled()
 
             if event.type == EventType.ACTION:
                 n_calls += 1
@@ -768,6 +821,10 @@ class ACPAgent:
             update = self._event_to_update(session.id, event, self._current_tool_call_id)
             if update:
                 self._send_update(update)
+                if event.type == EventType.ACTION:
+                    open_call = self._current_tool_call_id
+                elif event.type == EventType.OBSERVATION:
+                    open_call = None
 
             if event.type == EventType.ANSWER:
                 session.add_message("assistant", event.content)
@@ -780,7 +837,7 @@ class ACPAgent:
                     return StopReason.MAX_TURN_REQUESTS
                 return StopReason.END_TURN
 
-        return StopReason.CANCELLED if self._cancelled else StopReason.END_TURN
+        return _cancelled() if self._cancelled else StopReason.END_TURN
 
     def _event_to_update(
         self, session_id: str, event: AgentEvent, tool_call_id: Optional[str] = None
@@ -828,14 +885,24 @@ class ACPAgent:
             self._server.send_notification("session/update", update.to_dict())
 
     def _handle_session_cancel(self, params: Dict[str, Any]) -> None:
-        """Handle session/cancel: stop the prompt turn, aborting generation in flight."""
+        """Handle session/cancel: stop the prompt turn, aborting generation in flight, and its queued prompts."""
         session_id = params.get("sessionId")
-        if session_id == self._current_session_id:
-            self._cancelled = True
+        with self._state_lock:
+            if session_id in self._queued_prompts:
+                self._cancelled_queued[session_id] = self._queued_prompts[session_id]
+            running = session_id is not None and session_id == self._current_session_id
+            if running:
+                self._cancelled = True
+        if running:
             cancel = getattr(self.llm, "cancel", None)
             if callable(cancel):
                 cancel()
             logger.info("Cancelling session: %s", session_id)
+
+    def _note_queued_prompt(self, session_id: str) -> None:
+        """Count a session/prompt the reader thread has read; it waits for the dispatch worker."""
+        with self._state_lock:
+            self._queued_prompts[session_id] = self._queued_prompts.get(session_id, 0) + 1
 
     # === Server Lifecycle ===
 
@@ -853,7 +920,8 @@ class ACPAgent:
             input_stream: Input stream (default: stdin)
             output_stream: Output stream (default: stdout)
         """
-        transport = StdioTransport(
+        transport = _PromptCountingTransport(
+            self._note_queued_prompt,
             input_stream=input_stream or sys.stdin,
             output_stream=output_stream or sys.stdout,
         )

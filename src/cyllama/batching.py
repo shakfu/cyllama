@@ -286,6 +286,7 @@ class BatchGenerator:
             batch = LlamaBatch(n_tokens=self.batch_size, embd=0, n_seq_max=self.n_seq_max)
         # Bytes, decoded once at the end: a multi-byte character can span tokens.
         responses = [b""] * len(prompts)
+        n_generated = [0] * len(prompts)
         next_token = {}
         out_idx = {}  # seq_id -> batch index of its output in the batch being filled
 
@@ -322,6 +323,7 @@ class BatchGenerator:
                         active_sequences.remove(seq_id)
                         continue
                     responses[seq_id] += self.vocab.token_to_bytes(new_token, special=True)
+                    n_generated[seq_id] += 1
                     if step + 1 < config.max_tokens:
                         add(new_token, seq_positions[seq_id], seq_id, True)
                         seq_positions[seq_id] += 1
@@ -342,18 +344,16 @@ class BatchGenerator:
         result_responses = []
         for i, (raw, prompt_tokens) in enumerate(zip(responses, tokenized_prompts)):
             text = raw.decode("utf-8", errors="replace")
-            # Approximate token count for response
-            response_tokens = self.vocab.tokenize(text, add_special=False, parse_special=False)
-            n_generated = len(response_tokens)
-
+            n_gen = n_generated[i]
             stats = GenerationStats(
                 prompt_tokens=len(prompt_tokens),
-                generated_tokens=n_generated,
+                generated_tokens=n_gen,
                 total_time=total_time / len(prompts),  # Approximate per-prompt time
-                tokens_per_second=n_generated / (total_time / len(prompts)) if total_time > 0 else 0.0,
+                tokens_per_second=n_gen / (total_time / len(prompts)) if total_time > 0 else 0.0,
             )
-
-            result_responses.append(Response(text=text, stats=stats, finish_reason="stop", model=self.model_path))
+            # A sequence still active after the loop sampled max_tokens tokens without an end-of-generation token.
+            reason = "length" if i in active_sequences else "stop"
+            result_responses.append(Response(text=text, stats=stats, finish_reason=reason, model=self.model_path))
 
         if self.verbose:
             print(f"Generated {len(prompts)} responses")

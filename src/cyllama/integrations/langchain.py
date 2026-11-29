@@ -73,6 +73,9 @@ class CyllamaLLM(LangChainLLM):
         verbose: Print detailed generation information
     """
 
+    # Unknown kwargs (e.g. streaming=True) raise instead of being dropped; use .stream() to stream.
+    model_config = {"extra": "forbid"}
+
     model_path: str
     temperature: float = DEFAULT_TEMPERATURE
     max_tokens: int = DEFAULT_MAX_TOKENS

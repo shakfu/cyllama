@@ -346,8 +346,12 @@ cdef class Speculative:
                     batch.n_seq_id[i] = 1
                     batch.seq_id[i][0] = 0
                     batch.logits[i] = last_logits and start + i == n - 1
-                with nogil:
-                    rc = llama.llama_decode(self.ctx_dft.ptr, batch)
+                self.ctx_dft._enter()
+                try:
+                    with nogil:
+                        rc = llama.llama_decode(self.ctx_dft.ptr, batch)
+                finally:
+                    self.ctx_dft._leave()
                 if rc != 0:
                     raise RuntimeError(f"speculative draft {stage} decode failed (llama_decode rc={rc})")
         finally:

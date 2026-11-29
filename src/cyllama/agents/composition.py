@@ -47,7 +47,12 @@ from typing import Any, Callable, Dict, Iterator, List, Optional
 from .tools import Tool
 from .types import AgentEvent, AgentMetrics, AgentProtocol, AgentResult, EventType
 
-_NEGATIONS = frozenset({"NOT", "NO", "CANNOT", "CAN'T", "DON'T", "WON'T", "NEVER", "ISN'T", "WOULDN'T"})
+_NEGATIONS = frozenset(
+    {
+        "NOT", "NO", "NEVER", "CANNOT", "UNABLE", "CAN'T", "WON'T", "DON'T", "DOESN'T", "DIDN'T",
+        "ISN'T", "AREN'T", "WASN'T", "WEREN'T", "WOULDN'T", "SHOULDN'T", "COULDN'T", "HAVEN'T", "HASN'T",
+    }
+)  # fmt: skip
 
 # Upper bound on plan steps plan_and_execute runs; a runaway plan costs one executor run each.
 MAX_PLAN_STEPS = 20
@@ -59,7 +64,8 @@ def verdict_accepts(answer: str, marker: str = "ACCEPT") -> bool:
     A substring test accepted "unacceptable" and "I cannot accept this".
     ``marker`` may take an -ED or -S suffix ("ACCEPTED").
     """
-    text = answer.upper()
+    # Curly apostrophes (U+2018, U+2019) would split DON'T into DON and T.
+    text = answer.upper().replace("\u2019", "'").replace("\u2018", "'")
     for m in re.finditer(rf"\b{re.escape(marker.upper())}(?:ED|S)?\b", text):
         before = re.findall(r"[A-Z']+", text[: m.start()])[-3:]
         if not _NEGATIONS.intersection(before):

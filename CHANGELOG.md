@@ -30,6 +30,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 - **Gray SD input images are promoted to RGB or RGBA**, as sd-cli does when it loads them. stable-diffusion.cpp aborted on a 1-channel init, end, reference, PhotoMaker or control image for a 3-channel model.
 
+- **`cyllama transcribe` follows whisper-cli for `-p`, `-ojf` and token timestamps.** `-p N` runs `whisper_full_parallel`; it was ignored. `-ojf` writes full detail to `<base>.json`, not `<base>_full.json`. Token timestamps are off unless `-ojf` or `-ml` needs them.
+
+- **`CyllamaLLM` rejects unknown keyword arguments.** LangChain's pydantic config ignores extras, so `streaming=True` and typos were dropped silently.
+
+- **`PgVectorStore` read and delete methods raise `VectorStoreError`** instead of raw `psycopg` errors, as `search` already did.
+
+- **ACP parameter errors use JSON-RPC codes.** A missing session answers -32001 and a bad parameter -32602; both were -32603. Handlers raise the new `jsonrpc.RpcError` to set a code. A plain `ValueError` stays -32603, since it may be an internal fault.
+
 ### Fixed
 
 - **Process aborts now raise.** llama.cpp, whisper.cpp or stable-diffusion.cpp asserted, and the interpreter exited, in these cases:
@@ -75,6 +83,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 - **`from cyllama.rag import *` no longer emits a DeprecationWarning.** `__all__` listed the deprecated `VectorStore` alias.
 
 - **`manage.py clean` accepts `--reset` and `--verbose` again**, so `make reset` and `make remake` work. A helper inserted between the decorators and `do_clean` had taken the options.
+
+- **More aborts and use-after-free now raise.** `LlamaSampler.add_logit_bias` with a token outside `[0, n_vocab)` raised a GGML_ASSERT in backend sampling. `MtmdContext` calls and `LlamaModel.close()` raise on concurrent use; the model could be freed under a context or mtmd call running without the GIL. A `WhisperFullParams` string setter called from a callback during `full()` freed bytes whisper.cpp was still reading. Whisper VAD methods and `lang_auto_detect` take the busy lock.
+
+- **`LlamaContext` raises on concurrent use instead of freeing memory under a running call.** `decode`, `encode`, `process` and `LlamaSampler.sample` released the GIL with no guard. A `close()` of the context or model from another thread freed it mid-call, and two threads could decode one context at once. These calls now take a non-blocking guard, as `WhisperContext` does. Concurrent use, `close()` and the abort-callback, threadpool and sampler setters raise `RuntimeError` while a call runs. `MtmdContext.eval_chunks`, `MtmdAudioGenerator` and speculative draft decoding hold the same guard. `LlamaVocab.tokenize`, `detokenize` and `model_save_to_file` keep the model open the same way. `LlamaSampler.close()`, and a second `sample` or `accept`, raise while a call runs on that chain. KV-cache, `memory_seq_*`, logits, embeddings, session-state and thread-count methods also raise during a decode on another thread, which writes that state; they raced with it.
+
+- **`cyllama transcribe` resamples with miniaudio's filter**, as whisper-cli does; output is bit-identical. Plain linear interpolation aliased content above 8 kHz from 44.1/48 kHz input into the speech band. The resampler is exposed as `whisper_cpp.resample_linear`.
+
+- **TTS accepted each token into the sampler twice.** `LlamaSampler.sample()` already accepts.
+
+- **Server fixes.**
+  - `/v1/embeddings` embeds token-id inputs as tokens, as llama-server does; they were embedded as the text `"123"`. A non-object body or bad input shape gets 400, not 500. This adds `Embedder.embed_tokens`.
+  - Streaming honours `stream_options.include_usage` with a final usage chunk.
+  - `usage` counts sampled tokens instead of re-tokenizing the output.
+  - An assistant message with `content: null` (tool calls) is accepted; it was a 400.
+  - `EmbeddedServer` no longer caps a request without `max_tokens` at 100 tokens.
+  - `LlamaServer.wait_for_ready` brackets IPv6 hosts and polls loopback for `0.0.0.0` and `::`; it built `http://:::8080`.
+
+- **`--stats` prints prompt and generation timings.** `GenerationStats.prompt_time` and `generation_time` were never set. `BatchGenerator` reports `finish_reason="length"` when `max_tokens` cuts a sequence off.
+
+- **Agents.** ReActAgent cut a multi-line `tool({...})` action at its first newline. `AgentMetrics.tokens_generated` was always 0. `verdict_accepts` accepted "doesn't ACCEPT" and similar negations, and a curly apostrophe split DON'T. `Workflow.dry_run` listed routing targets as roots, and `to_mermaid` drew `???` for a router without `edge_map`. A sync node that timed out kept running on the shared LLM after `run()` returned, so the next run overlapped it; the next run now raises `RuntimeError` naming the node until its thread finishes.
+
+- **ACP.** File tools refused nothing: an absolute path, `..` or a symlink reached files outside the session cwd. Paths are now resolved and confined; a refused write is never offered to the user. A `session/cancel` sent while its prompt was still queued was dropped. `ConstrainedAgent` tool errors lacked the `Error` prefix, so ACP reported failed calls as `completed`. A cancel during a tool call left the call `in_progress` on the client; it now gets a final `failed` update, since ACP has no cancelled status.
+
+- **MCP.**
+  - The HTTP transport speaks Streamable HTTP (spec 2025-06-18). It sends `Accept`, reads SSE replies, keeps `Mcp-Session-Id` and deletes the session on disconnect. An SSE reply failed as invalid JSON, and session-based servers rejected every request after initialize.
+  - `initialize` negotiates the protocol version; it always sent 2024-11-05, with a stale `clientInfo.version` of 0.1.10.
+  - stdio skips non-JSON stdout lines, which raised out of `send_request`. It also answers `ping` while idle. Its queue is bounded at 64 messages.
+  - Plain `http://` to a non-loopback host logs a warning.
+  - `JsonRpcServer.send_request` leaked a pending entry when the response arrived as the timeout expired.
+
+- **RAG.** `AsyncRAG.close()` freed the store and models under a running query or stream. It now waits, and a stream suspended across `close()` raises on resume. `PgVectorStore` stayed in an aborted transaction after a failed statement, so every later call failed. It also skipped the source record for an empty file, so the file was re-indexed every run. `SqliteVectorStore.open()` leaked `sqlite3.OperationalError` when the extension failed to load. A closed `HybridStore` raised `RuntimeError` instead of `VectorStoreError`.
 
 ## [1.0.0a1]
 

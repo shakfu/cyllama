@@ -16,8 +16,8 @@ from cpython.ref cimport PyObject, Py_INCREF, Py_XDECREF
 from .http_shim cimport *
 
 from .python import (ServerConfig, ServerSlot, ChatMessage, ChatRequest, ChatResponse, ChatChoice, RequestError, SlotsBusy,
-                     check_request, exposed_without_auth, model_params, parse_chat_request, render_chat,
-                     sse_chunks, stop_at, resolve_finish_reason)
+                     check_request, embeddings_response, exposed_without_auth, model_params, parse_chat_request,
+                     render_chat, slot_usage, split_finish, sse_chunks, stop_at, resolve_finish_reason)
 
 # Global shutdown flag for signal handling
 _shutdown_requested = False
@@ -343,7 +343,7 @@ cdef class EmbeddedServer:
 
             if request.stream:
                 prompt = self._messages_to_prompt(request.messages)
-                conn.send_stream(sse_chunks(request.model, self._generate(prompt, request)))
+                conn.send_stream(sse_chunks(request.model, self._generate(prompt, request), request.include_usage))
                 return
 
             response = self._process_chat_completion(request)
@@ -402,49 +402,13 @@ cdef class EmbeddedServer:
                 conn.send_error(400, "Empty request body")
                 return
 
-            data = json.loads(body)
-            input_data = data.get("input")
-            if input_data is None:
-                conn.send_error(400, "Missing 'input' field")
-                return
-
-            # Normalize input to list of strings
-            if isinstance(input_data, str):
-                texts = [input_data]
-            elif isinstance(input_data, list):
-                texts = [str(t) for t in input_data]
-            else:
-                conn.send_error(400, "Invalid 'input' field: must be string or list of strings")
-                return
-
-            model_name = data.get("model", self._config.model_alias)
-
-            results = []
-            total_tokens = 0
-            with self._embed_lock:
-                infos = [self._embedder.embed_with_info(text) for text in texts]
-            for i, result in enumerate(infos):
-                results.append({
-                    "object": "embedding",
-                    "embedding": result.embedding,
-                    "index": i,
-                })
-                total_tokens += result.token_count
-
-            response_data = {
-                "object": "list",
-                "data": results,
-                "model": model_name,
-                "usage": {
-                    "prompt_tokens": total_tokens,
-                    "total_tokens": total_tokens,
-                },
-            }
-
-            conn.send_json(response_data)
+            payload = embeddings_response(self._embedder, self._embed_lock, json.loads(body), self._config.model_alias)
+            conn.send_json(payload)
 
         except json.JSONDecodeError:
             conn.send_error(400, "Invalid JSON")
+        except RequestError as e:
+            conn.send_error(400, str(e))
         except Exception as e:
             # The message can carry model and filesystem paths; log it
             # server-side and tell the client nothing specific.
@@ -460,9 +424,9 @@ cdef class EmbeddedServer:
         try:
             slot.task_id = str(uuid.uuid4())
             slot.is_processing = True
-            with closing(slot.stream(prompt, request.max_tokens or 100, request)) as pieces:
+            with closing(slot.stream(prompt, request.max_tokens or self._config.n_ctx, request)) as pieces:
                 stopped = yield from stop_at(pieces, request.stop)
-            return resolve_finish_reason(slot.finish_reason, stopped)
+            return resolve_finish_reason(slot.finish_reason, stopped), slot_usage(slot)
         finally:
             slot.reset()
             self._free_slots.put(slot)
@@ -471,30 +435,23 @@ cdef class EmbeddedServer:
         """Generate a complete, non-streamed chat response."""
         prompt = self._messages_to_prompt(request.messages)
         parts = []
-        reason = "stop"
+        value = None
         with closing(self._generate(prompt, request)) as pieces:
             while True:
                 try:
                     parts.append(next(pieces))
                 except StopIteration as done:
-                    reason = done.value or "stop"
+                    value = done.value
                     break
         generated_text = "".join(parts)
-
-        vocab = self._model.get_vocab()
-        prompt_tokens = len(vocab.tokenize(prompt, add_special=True, parse_special=True))
-        completion_tokens = len(vocab.tokenize(generated_text, add_special=False, parse_special=False))
+        reason, usage = split_finish(value)
 
         return ChatResponse(
             id=str(uuid.uuid4()),
             model=request.model,
             choices=[ChatChoice(index=0, message=ChatMessage(role="assistant", content=generated_text),
                                 finish_reason=reason)],
-            usage={
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": prompt_tokens + completion_tokens
-            }
+            usage=usage or {}
         )
 
     def _messages_to_prompt(self, messages: List[ChatMessage]) -> str:

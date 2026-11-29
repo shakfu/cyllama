@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, AsyncIterator
+from typing import TYPE_CHECKING, Any, AsyncIterator, Iterator
 
 from .pipeline import RAGConfig, RAGResponse
 from ..utils.cancellation import iterate_in_thread
@@ -51,6 +51,8 @@ class AsyncRAG:
         >>> asyncio.run(main())
     """
 
+    _closed = False
+
     def __init__(
         self,
         embedding_model: str,
@@ -85,6 +87,7 @@ class AsyncRAG:
             **kwargs,
         )
         self._lock = asyncio.Lock()
+        self._closed = False
 
     async def __aenter__(self) -> "AsyncRAG":
         """Async context manager entry."""
@@ -95,8 +98,10 @@ class AsyncRAG:
         await self.close()
 
     async def close(self) -> None:
-        """Close all resources."""
-        await asyncio.to_thread(self._rag.close)
+        """Wait for in-flight operations, then close all resources."""
+        async with self._lock:
+            self._closed = True
+            await asyncio.to_thread(self._rag.close)
 
     async def add_texts(
         self,
@@ -167,15 +172,44 @@ class AsyncRAG:
         Yields:
             Response tokens as strings
         """
-        # Stopping early cancels generation and waits for the worker thread, so the
-        # lock is not released while the LLM and store are still in use.
-        chunks = iterate_in_thread(lambda: self._rag.stream(question, config), self._rag.generator.cancel)
-        async with self._lock:
+        # The lock is held until the worker thread stops using the LLM, not until the
+        # consumer finishes, so a suspended consumer cannot block close() forever.
+        await self._lock.acquire()
+        released = False
+
+        def release() -> None:
+            nonlocal released
+            if not released:
+                released = True
+                self._lock.release()
+
+        try:
+            if self._closed:
+                raise RuntimeError("AsyncRAG is closed")
+            loop = asyncio.get_running_loop()
+
+            def produce() -> Iterator[str]:
+                try:
+                    yield from self._rag.stream(question, config)
+                finally:
+                    loop.call_soon_threadsafe(release)
+
+            def cancel() -> None:
+                # After release another operation may own the LLM; do not abort it.
+                if not released:
+                    self._rag.generator.cancel()
+
+            # Stopping early cancels generation and waits for the worker thread.
+            chunks = iterate_in_thread(produce, cancel)
             try:
                 async for chunk in chunks:
                     yield chunk
+                    if self._closed:
+                        raise RuntimeError("AsyncRAG is closed")
             finally:
                 await chunks.aclose()
+        finally:
+            release()
 
     async def retrieve(
         self,
@@ -685,7 +719,7 @@ class HybridStore:
             query_embedding: Query vector for semantic search
             query_text: Query text for FTS search (if None, vector-only)
             k: Number of results to return
-            threshold: Minimum similarity threshold
+            threshold: Minimum vector similarity; FTS hits are not filtered
             alpha: Weight for vector search (overrides instance alpha)
 
         Returns:
@@ -839,7 +873,9 @@ class HybridStore:
     def _check_closed(self) -> None:
         """Raise error if store is closed."""
         if self._closed:
-            raise RuntimeError("HybridStore is closed")
+            from .store import VectorStoreError
+
+            raise VectorStoreError("HybridStore is closed")
 
     def close(self) -> None:
         """Close the store and release resources."""

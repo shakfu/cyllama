@@ -20,7 +20,7 @@ from cyllama.agents.acp import (
     ToolCallUpdate,
     _prompt_text,
 )
-from cyllama.agents.jsonrpc import JsonRpcError, JsonRpcResponse
+from cyllama.agents.jsonrpc import ErrorCode, JsonRpcError, JsonRpcResponse, RpcError
 from cyllama.agents.session import MemorySessionStore, Session
 from cyllama.agents.types import AgentEvent, EventType
 
@@ -136,12 +136,14 @@ class TestHandlers:
         assert sent[1]["content"]["text"] == "hello"
 
     def test_session_load_not_found(self, agent):
-        with pytest.raises(ValueError, match="Session not found"):
+        with pytest.raises(RpcError, match="Session not found") as exc:
             agent._handle_session_load({"sessionId": "nonexistent"})
+        assert exc.value.code == ErrorCode.SESSION_NOT_FOUND
 
     def test_session_load_missing_id(self, agent):
-        with pytest.raises(ValueError, match="sessionId is required"):
+        with pytest.raises(RpcError, match="sessionId is required") as exc:
             agent._handle_session_load({})
+        assert exc.value.code == ErrorCode.INVALID_PARAMS
 
     def test_session_set_mode(self, agent):
         agent._session_store.save(Session(id="mode_test"))
@@ -229,8 +231,9 @@ class TestPromptTurn:
 
     def test_missing_prompt_rejected(self, agent):
         agent._session_store.save(Session(id="s2"))
-        with pytest.raises(ValueError, match="No text"):
+        with pytest.raises(RpcError, match="No text") as exc:
             agent._handle_session_prompt({"sessionId": "s2", "prompt": []})
+        assert exc.value.code == ErrorCode.INVALID_PARAMS
 
 
 class TestEventToUpdate:
@@ -394,10 +397,10 @@ class TestToolPermission:
         tools, _ = self._agent({"outcome": "selected", "optionId": "allow_once"})
         assert tools["read_file"](path="src/a.py") == "file text"
         assert self._params("fs/read_text_file") == {"sessionId": "s1", "path": os.path.normpath("/work/src/a.py")}
-        tools["write_file"](path="/abs/new.txt", content="x")  # write_file only creates files
+        tools["write_file"](path="/work/abs/new.txt", content="x")  # write_file only creates files; inside cwd
         assert self._params("fs/write_text_file") == {
             "sessionId": "s1",
-            "path": os.path.normpath("/abs/new.txt"),
+            "path": os.path.normpath("/work/abs/new.txt"),
             "content": "x",
         }
 

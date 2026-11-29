@@ -1034,14 +1034,9 @@ class SqliteVectorStore(VectorStoreProtocol):
         # Connect to read metadata
         conn = sqlite3.connect(db_path, timeout=10)
 
+        # The reads below are plain SQL. The constructor loads the extension and
+        # reports a load failure as VectorStoreError; loading it here leaked sqlite3 errors.
         try:
-            # Load extension to read vector metadata
-            conn.enable_load_extension(True)
-            try:
-                conn.load_extension(str(cls.EXTENSION_PATH))
-            finally:
-                conn.enable_load_extension(False)
-
             # Check if table exists
             cursor = conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name=?",

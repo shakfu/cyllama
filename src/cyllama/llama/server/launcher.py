@@ -326,6 +326,14 @@ class LlamaServer:
         """Check if the server is running."""
         return self.process is not None and self.process.poll() is None
 
+    def _local_url(self) -> str:
+        """Base URL for reaching the server from this host: IPv6 bracketed, wildcards mapped to loopback."""
+        host = self.config.host.strip("[]")
+        host = {"0.0.0.0": "127.0.0.1", "::": "::1", "": "127.0.0.1"}.get(host, host)
+        if ":" in host:
+            host = f"[{host}]"
+        return f"http://{host}:{self.config.port}{self.config.api_prefix}"
+
     def wait_for_ready(self, timeout: float = 30.0) -> bool:
         """
         Wait for the server to be ready to accept requests.
@@ -344,7 +352,7 @@ class LlamaServer:
             return self.is_running()
 
         start_time = time.time()
-        url = f"http://{self.config.host}:{self.config.port}{self.config.api_prefix}/health"
+        url = f"{self._local_url()}/health"
 
         while time.time() - start_time < timeout:
             if not self.is_running():
@@ -377,7 +385,7 @@ class LlamaServer:
             try:
                 import requests
 
-                url = f"http://{self.config.host}:{self.config.port}{self.config.api_prefix}/v1/models"
+                url = f"{self._local_url()}/v1/models"
                 response = requests.get(url, timeout=2.0)
                 if response.status_code == 200:
                     status["api_ready"] = True

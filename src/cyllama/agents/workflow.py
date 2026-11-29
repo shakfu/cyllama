@@ -125,12 +125,15 @@ class _EventSink:
 _EVENT_SINK: "contextvars.ContextVar[Optional[_EventSink]]" = contextvars.ContextVar("_EVENT_SINK", default=None)
 
 
-async def _to_daemon_thread(fn: Callable[..., Any], *args: Any) -> Any:
+async def _to_daemon_thread(
+    fn: Callable[..., Any], *args: Any, on_abandon: Optional[Callable[[threading.Thread], None]] = None
+) -> Any:
     """``asyncio.to_thread`` on a daemon thread.
 
     A node that times out keeps running on its thread. In the default executor
     that thread made ``asyncio.run`` wait up to 300 s at shutdown, and blocked
-    interpreter exit after that.
+    interpreter exit after that. ``on_abandon`` receives the thread if the
+    await is cancelled while it is still alive.
     """
     loop = asyncio.get_running_loop()
     future: "asyncio.Future[Any]" = loop.create_future()
@@ -154,8 +157,14 @@ async def _to_daemon_thread(fn: Callable[..., Any], *args: Any) -> Any:
         else:
             _deliver(future.set_result, result)
 
-    threading.Thread(target=_run, name="workflow-node", daemon=True).start()
-    return await future
+    thread = threading.Thread(target=_run, name="workflow-node", daemon=True)
+    thread.start()
+    try:
+        return await future
+    except asyncio.CancelledError:
+        if on_abandon is not None and thread.is_alive():
+            on_abandon(thread)
+        raise
 
 
 __all__ = [
@@ -583,16 +592,20 @@ class DryRunPlan:
     """Static execution plan returned by :meth:`Workflow.dry_run`.
 
     Shows the order in which nodes would execute (broken into
-    topological levels over static edges) and which nodes are
-    reachable only through conditional routing (so their inclusion
+    topological levels over static and conditional edges, loop-backs
+    excluded) and which nodes are reachable only through conditional
+    routing (so their inclusion
     in any given run depends on runtime data). Useful for validating
     a workflow's shape without paying the cost of actually running it.
 
     Attributes:
         levels: List of node-name groups in execution order.
-            Within a group, nodes run concurrently in real execution.
+            Static siblings in a group run concurrently; alternative
+            routing targets may share a group.
         conditional_nodes: Set of nodes that have a conditional
             incoming edge -- they may not run on every workflow run.
+            For a router without an ``edge_map``, its targets are
+            inferred as the non-entry nodes with no static predecessor.
         entry: Entry node name.
         exits: Frozenset of exit node names.
         inputs_required: Sorted list of state keys that must be
@@ -799,9 +812,10 @@ class Workflow(Generic[StateT]):
                 first argument is a string; ignored otherwise.
             name: Layer-C node name override; ignored if the first
                 argument is a string.
-            timeout: Optional per-node timeout in seconds. Raises
-                :class:`asyncio.TimeoutError` on exceedance; the
-                workflow converts that to a captured error.
+            timeout: Optional per-node timeout in seconds. On exceedance
+                the node fails with :class:`WorkflowExecutionError`. A sync
+                node keeps running on its thread; until it finishes, a new
+                run of the same compiled workflow raises ``RuntimeError``.
 
         Raises:
             WorkflowDefinitionError: If ``name`` is already registered,
@@ -1431,6 +1445,26 @@ class CompiledWorkflow(Generic[StateT]):
     # state key whose final value is returned by ``WorkflowResult.answer``.
     task_param: str = "task"
     answer_key: Optional[str] = None
+    # Sync node threads abandoned by a timeout or cancellation -> node name.
+    # They may still use shared resources (e.g. the LLM), so new runs refuse.
+    _abandoned: Dict[threading.Thread, str] = field(default_factory=dict, init=False, repr=False, compare=False)
+    _abandoned_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
+
+    def _abandon(self, node_name: str, thread: threading.Thread) -> None:
+        with self._abandoned_lock:
+            self._abandoned[thread] = node_name
+
+    def _check_abandoned(self) -> None:
+        """Prune finished abandoned threads; raise if any is still alive."""
+        with self._abandoned_lock:
+            for t in [t for t in self._abandoned if not t.is_alive()]:
+                del self._abandoned[t]
+            running = sorted(set(self._abandoned.values()))
+        if running:
+            raise RuntimeError(
+                f"workflow node(s) {', '.join(repr(n) for n in running)} from an earlier run are still running "
+                "after a timeout or cancellation; wait for them to finish before running again"
+            )
 
     @property
     def metrics(self) -> Optional[AgentMetrics]:
@@ -1566,6 +1600,7 @@ class CompiledWorkflow(Generic[StateT]):
         execution model documented on the old ``arun`` body lives here;
         the new outer methods are thin adaptors.
         """
+        self._check_abandoned()
         state: Dict[str, Any] = dict(initial_state or {})
         completed: Set[str] = set()
         active: Set[str] = {self.entry}
@@ -1904,9 +1939,11 @@ class CompiledWorkflow(Generic[StateT]):
                     else:
                         lines.append(f'    {from_node} -.->|"{key}"| {target}')
             else:
-                # Without an edge_map, we don't know targets statically;
-                # show a dashed self-annotation.
-                lines.append(f'    {from_node} -.->|"(dynamic)"| ???')
+                targets = self._route_targets()[from_node]
+                for target in targets:
+                    lines.append(f'    {from_node} -.->|"(dynamic)"| {target}')
+                if not targets:
+                    lines.append(f'    {from_node} -.->|"(dynamic)"| {from_node}_route{{{{"?"}}}}')
         return "\n".join(lines)
 
     def to_dot(self) -> str:
@@ -1940,9 +1977,26 @@ class CompiledWorkflow(Generic[StateT]):
                     else:
                         lines.append(f'    {from_node} -> {target} [style=dashed, label="{key}"];')
             else:
-                lines.append(f'    {from_node} -> "?" [style=dashed, label="(dynamic)"];')
+                targets = self._route_targets()[from_node] or ('"?"',)
+                for target in targets:
+                    lines.append(f'    {from_node} -> {target} [style=dashed, label="(dynamic)"];')
         lines.append("}")
         return "\n".join(lines)
+
+    def _route_targets(self) -> Dict[str, Tuple[str, ...]]:
+        """Map each routed node to the node names its router may return.
+
+        Without an ``edge_map`` the targets are inferred: a node other than
+        the entry with no static predecessor can only run through a router.
+        """
+        candidates = tuple(n for n in sorted(self.nodes) if n != self.entry and not self.static_reverse.get(n))
+        routes: Dict[str, Tuple[str, ...]] = {}
+        for from_node, ce in self.conditional_edges.items():
+            if ce.edge_map is not None:
+                routes[from_node] = tuple(dict.fromkeys(v for v in ce.edge_map.values() if isinstance(v, str)))
+            else:
+                routes[from_node] = tuple(n for n in candidates if n != from_node)
+        return routes
 
     def dry_run(self) -> "DryRunPlan":
         """Return the static execution plan without running any nodes.
@@ -1954,19 +2008,55 @@ class CompiledWorkflow(Generic[StateT]):
         Conditional edges are not resolved -- they depend on runtime
         data the dry run doesn't have.
         """
-        # Nodes that are reachable only through a conditional edge are
-        # "conditional nodes". Static-edge targets of conditional edges
-        # (when an edge_map is set) are included in this set.
-        conditional_nodes: Set[str] = set()
-        for ce in self.conditional_edges.values():
-            if ce.edge_map is not None:
-                for v in ce.edge_map.values():
-                    if isinstance(v, str):
-                        conditional_nodes.add(v)
-            # Without an edge_map we can't statically determine targets.
+        routes = self._route_targets()
+        conditional_nodes = {t for targets in routes.values() for t in targets}
+
+        # Levels over static plus conditional edges; a conditional edge that
+        # would close a cycle (a loop back) is left out.
+        succ: Dict[str, Set[str]] = {n: set(self.static_edges.get(n, ())) for n in self.nodes}
+
+        def _reaches(src: str, dst: str) -> bool:
+            seen, todo = set(), [src]
+            while todo:
+                n = todo.pop()
+                if n == dst:
+                    return True
+                if n not in seen:
+                    seen.add(n)
+                    todo.extend(succ[n])
+            return False
+
+        # Breadth-first from the entry, so forward edges are added before loop-backs.
+        order = {self.entry: 0}
+        frontier = [self.entry]
+        while frontier:
+            nxt = []
+            for n in frontier:
+                for t in sorted(succ[n] | set(routes.get(n, ()))):
+                    if t not in order:
+                        order[t] = len(order)
+                        nxt.append(t)
+            frontier = nxt
+        for f in sorted(routes, key=lambda n: (order.get(n, len(self.nodes)), n)):
+            for t in routes[f]:
+                if not _reaches(t, f):
+                    succ[f].add(t)
+
+        in_degree = {n: 0 for n in self.nodes}
+        for targets in succ.values():
+            for t in targets:
+                in_degree[t] += 1
+        levels: List[Tuple[str, ...]] = []
+        current = sorted(n for n, d in in_degree.items() if d == 0)
+        while current:
+            levels.append(tuple(current))
+            for n in current:
+                for t in succ[n]:
+                    in_degree[t] -= 1
+            current = sorted({t for n in current for t in succ[n] if in_degree[t] == 0})
 
         return DryRunPlan(
-            levels=self.levels,
+            levels=tuple(levels),
             conditional_nodes=frozenset(conditional_nodes),
             entry=self.entry,
             exits=self.exits,
@@ -2016,7 +2106,7 @@ class CompiledWorkflow(Generic[StateT]):
             # the result-shape check here to keep _invoke's logic in
             # one place.
             async def _sync_invoke() -> Dict[str, Any]:
-                result = await _to_daemon_thread(node.fn, snapshot)
+                result = await _to_daemon_thread(node.fn, snapshot, on_abandon=lambda t: self._abandon(node_name, t))
                 if result is None:
                     return {}
                 if not isinstance(result, dict):

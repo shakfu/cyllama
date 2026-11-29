@@ -154,41 +154,17 @@ def load_wav_file(filepath: str) -> Tuple["array[float]", int]:
 
 
 def resample_audio(samples: Sequence[float], orig_sr: int, target_sr: int = 16000) -> "array[float]":
-    """Simple resampling using linear interpolation.
+    """Resample mono PCM as upstream whisper-cli does (miniaudio's low-pass linear resampler).
 
     Accepts any float sequence (a numpy array included) and always returns a
-    stdlib ``array('f')``. This is the hand-rolled equivalent of the former
-    ``np.interp`` over ``linspace(0, n - 1, new_length)``: sample j reads at
-    ``j * (n - 1) / (new_length - 1)`` and blends its two neighbours.
+    stdlib ``array('f')``. See ``whisper_cpp.resample_linear``.
     """
-    if orig_sr == target_sr:
+    try:
+        return wh.resample_linear(samples, orig_sr, target_sr)
+    except (TypeError, ValueError, BufferError):
         if isinstance(samples, array) and samples.typecode == "f":
-            return samples
-        return array("f", samples)
-
-    n = len(samples)
-    if n == 0:
-        return array("f")
-
-    # Calculate the ratio
-    ratio = orig_sr / target_sr
-    new_length = int(n / ratio)
-    if new_length <= 0:
-        return array("f")
-    if new_length == 1 or n == 1:
-        return array("f", [float(samples[0])])
-
-    resampled = array("f", bytes(4 * new_length))
-    step = (n - 1) / (new_length - 1)
-    for j in range(new_length):
-        x = j * step
-        i = int(x)
-        if i >= n - 1:
-            resampled[j] = float(samples[n - 1])
-        else:
-            left = float(samples[i])
-            resampled[j] = left + (x - i) * (float(samples[i + 1]) - left)
-    return resampled
+            raise  # a real argument error, not a buffer-format mismatch
+        return wh.resample_linear(array("f", samples), orig_sr, target_sr)
 
 
 def escape_string_json(text: str) -> str:
@@ -408,8 +384,8 @@ def create_whisper_params_from_args(params: WhisperParams) -> wh.WhisperFullPara
     whisper_params.print_progress = params.print_progress
     whisper_params.print_realtime = False  # Default
     whisper_params.print_timestamps = not params.no_timestamps
-    # whisper.cpp applies max_len only with token timestamps; upstream enables them for -ml
-    whisper_params.token_timestamps = not params.no_timestamps or params.max_len > 0
+    # as upstream, which also adds -owts (unsupported here); max_len needs token timestamps
+    whisper_params.token_timestamps = params.output_jsn_full or params.max_len > 0
     whisper_params.temperature = params.temperature
 
     # Decoding and threshold flags, as upstream whisper-cli applies them; these
@@ -448,7 +424,6 @@ def create_whisper_params_from_args(params: WhisperParams) -> wh.WhisperFullPara
 def warn_unsupported(params: WhisperParams) -> None:
     """Say which parsed flags this CLI does not implement, instead of ignoring them silently."""
     unsupported = {
-        "--processors": params.n_processors != 1,
         "--offset-n": params.offset_n != 0,
         "--output-words": params.output_wts,
         "--print-colors": params.print_colors,
@@ -507,7 +482,10 @@ def process_file(input_file: str, params: WhisperParams, ctx: Any = None, output
     # Process audio - we need to enable the full method first
     try:
         # This will need to be uncommented in whisper_cpp.pyx
-        result = ctx.full(samples, whisper_params)
+        if params.n_processors > 1:
+            result = ctx.full_parallel(samples, whisper_params, params.n_processors)
+        else:
+            result = ctx.full(samples, whisper_params)
         if result != 0:
             print(f"Whisper processing failed with error {result}", file=sys.stderr)
             return
@@ -549,19 +527,13 @@ def process_file(input_file: str, params: WhisperParams, ctx: Any = None, output
         if not params.no_prints:
             print(f"CSV output saved to: {output_path}")
 
-    if params.output_jsn:
+    # upstream: -ojf implies -oj and writes the full detail into the one .json
+    if params.output_jsn or params.output_jsn_full:
         output_path = f"{base_name}.json"
         with open(output_path, "w", encoding="utf-8") as f:
-            output_json(ctx, params, f, full=False)
+            output_json(ctx, params, f, full=params.output_jsn_full)
         if not params.no_prints:
             print(f"JSON output saved to: {output_path}")
-
-    if params.output_jsn_full:
-        output_path = f"{base_name}_full.json"
-        with open(output_path, "w", encoding="utf-8") as f:
-            output_json(ctx, params, f, full=True)
-        if not params.no_prints:
-            print(f"Full JSON output saved to: {output_path}")
 
     if params.output_lrc:
         output_path = f"{base_name}.lrc"

@@ -404,6 +404,8 @@ def slow_fetch(url: str) -> str: ...
 
 Forwards to `Workflow.add_node(..., timeout=10.0)`. Enforced with `asyncio.wait_for`; on timeout the node raises `WorkflowExecutionError`, which the workflow converts to an error event and skips downstream nodes.
 
+A timed-out sync node keeps running on its daemon thread. Until it finishes, any new run of the same compiled workflow raises `RuntimeError` naming the node.
+
 ### 6.3 Dependency inference
 
 For each parameter of a decorated node:

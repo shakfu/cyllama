@@ -291,7 +291,7 @@ cyllama transcribe -m models/ggml-base.en.bin -f audio.wav -osrt -o output
 | `-owts, --output-words, --output-wts` | Word timestamps |
 | `-ocsv, --output-csv` | CSV |
 | `-oj, --output-json` | JSON |
-| `-ojf, --output-json-full` | Full JSON |
+| `-ojf, --output-json-full` | Full JSON with token detail, written to `<base>.json` |
 | `-olrc, --output-lrc` | LRC lyrics |
 
 **Display**:

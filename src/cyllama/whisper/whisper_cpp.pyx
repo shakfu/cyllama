@@ -1,6 +1,7 @@
 # distutils: language = c++
 
 from libc.stdlib cimport malloc, calloc, realloc, free
+from libc.math cimport sin, cos, M_PI
 from libcpp cimport bool as cppbool  # required for func pointer sigs
 
 from . cimport whisper as wh
@@ -323,8 +324,9 @@ cdef class WhisperVadContext:
     Not thread-safe; create one instance per worker thread.
     """
     cdef wh.whisper_vad_context * _c_ctx
-    # detect_speech() releases the GIL; close() from another thread freed the context under it
-    cdef object _busy_lock
+    # detect_speech() releases the GIL; close() from another thread freed the context under it.
+    # readonly so tests can hold it.
+    cdef readonly object _busy_lock
 
     def __cinit__(self):
         self._c_ctx = NULL
@@ -351,6 +353,14 @@ cdef class WhisperVadContext:
 
     cdef _check_open(self):
         if self._c_ctx == NULL:
+            raise RuntimeError("WhisperVadContext is closed")
+
+    cdef _acquire(self):
+        # Every method touching the context state takes this; detect_speech() runs without the GIL.
+        if not self._busy_lock.acquire(blocking=False):
+            raise RuntimeError("WhisperVadContext is in use by another thread")
+        if self._c_ctx == NULL:
+            self._busy_lock.release()
             raise RuntimeError("WhisperVadContext is closed")
 
     def detect_speech(self, samples, bint reset_state=True):
@@ -396,22 +406,33 @@ cdef class WhisperVadContext:
 
     def reset_state(self):
         """Reset the LSTM state between utterances in a streaming session."""
-        self._check_open()
-        wh.whisper_vad_reset_state(self._c_ctx)
+        self._acquire()
+        try:
+            wh.whisper_vad_reset_state(self._c_ctx)
+        finally:
+            self._busy_lock.release()
 
     def n_probs(self):
         """Number of per-frame speech probabilities from the last detection pass."""
-        self._check_open()
-        return wh.whisper_vad_n_probs(self._c_ctx)
+        self._acquire()
+        try:
+            return wh.whisper_vad_n_probs(self._c_ctx)
+        finally:
+            self._busy_lock.release()
 
     def probs(self):
         """Per-frame speech probabilities from the last :meth:`detect_speech` call."""
-        self._check_open()
-        cdef int n = wh.whisper_vad_n_probs(self._c_ctx)
-        cdef float * p = wh.whisper_vad_probs(self._c_ctx)
-        if p == NULL or n <= 0:
-            return []
-        return [p[i] for i in range(n)]
+        cdef int n
+        cdef float * p
+        self._acquire()
+        try:
+            n = wh.whisper_vad_n_probs(self._c_ctx)
+            p = wh.whisper_vad_probs(self._c_ctx)
+            if p == NULL or n <= 0:
+                return []
+            return [p[i] for i in range(n)]
+        finally:
+            self._busy_lock.release()
 
     def segments_from_probs(self, WhisperVadParams params=None):
         """Group the last detection pass's probabilities into speech segments.
@@ -428,8 +449,12 @@ cdef class WhisperVadContext:
         if params is None:
             params = WhisperVadParams()
 
-        cdef wh.whisper_vad_segments * segs = wh.whisper_vad_segments_from_probs(
-            self._c_ctx, params._c_params)
+        cdef wh.whisper_vad_segments * segs
+        self._acquire()
+        try:
+            segs = wh.whisper_vad_segments_from_probs(self._c_ctx, params._c_params)
+        finally:
+            self._busy_lock.release()
         if segs == NULL:
             raise RuntimeError("Failed to compute VAD segments from probabilities")
 
@@ -459,8 +484,13 @@ cdef class WhisperVadContext:
         cdef float[::1] samples_view = samples
         cdef const float * c_samples = &samples_view[0]
         cdef int n_samples = len(samples)
-        cdef wh.whisper_vad_segments * segs = wh.whisper_vad_segments_from_samples(
-            self._c_ctx, params._c_params, c_samples, n_samples)
+        cdef wh.whisper_vad_segments * segs
+        self._acquire()
+        try:
+            segs = wh.whisper_vad_segments_from_samples(
+                self._c_ctx, params._c_params, c_samples, n_samples)
+        finally:
+            self._busy_lock.release()
         if segs == NULL:
             raise RuntimeError("Failed to compute VAD segments from samples")
 
@@ -581,6 +611,10 @@ cdef class WhisperFullParams:
     cdef object _new_segment_callback
     cdef object _progress_callback
     cdef object _encoder_begin_callback
+
+    cdef tuple _pinned_strings(self):
+        return (self._language_bytes, self._initial_prompt_bytes,
+                self._suppress_regex_bytes, self._vad_model_path_bytes)
 
     def __init__(self, strategy=wh.WHISPER_SAMPLING_GREEDY):
         self._c_params = wh.whisper_full_default_params(strategy)
@@ -1650,6 +1684,8 @@ cdef class WhisperContext:
         n_samples = len(samples)
 
         c_params = params._c_params
+        # c_params points into these; a callback that resets a string param must not free them mid-call
+        pinned = params._pinned_strings()
 
         # Install the nogil cancellation abort-callback for the duration of
         # this call so cancel() (or a SIGINT handler that calls it) aborts an
@@ -1719,6 +1755,7 @@ cdef class WhisperContext:
         n_samples = len(samples)
 
         c_params = params._c_params
+        pinned = params._pinned_strings()  # see full()
 
         # Same cancellation wiring as full(); whisper_full_parallel forwards
         # the abort callback to each worker state.
@@ -1761,28 +1798,32 @@ cdef class WhisperContext:
             RuntimeError: The model is English-only, or whisper.cpp
                 reported a failure (bad offset, encoder failure).
         """
-        # English-only checkpoints have no language tokens, so upstream
-        # happily returns an arbitrary id with near-uniform probabilities
-        # rather than failing. Refuse instead of handing back noise.
-        if not wh.whisper_is_multilingual(self._ptr()):
-            raise RuntimeError(
-                "lang_auto_detect requires a multilingual model; this "
-                "checkpoint is English-only (.en). Use a non-.en model."
-            )
-
         cdef int max_langs = wh.whisper_lang_max_id() + 1
-        cdef float * probs = <float *>malloc(max_langs * sizeof(float))
-        if probs == NULL:
-            raise MemoryError("Failed to allocate language probability array")
+        cdef float * probs
+        self._try_acquire_busy()
         try:
-            result = wh.whisper_lang_auto_detect(
-                self._ptr(), offset_ms, n_threads, probs)
-            if result < 0:
+            # English-only checkpoints have no language tokens, so upstream
+            # happily returns an arbitrary id with near-uniform probabilities
+            # rather than failing. Refuse instead of handing back noise.
+            if not wh.whisper_is_multilingual(self._ptr()):
                 raise RuntimeError(
-                    f"Language auto-detection failed with error {result}")
-            return result, [probs[i] for i in range(max_langs)]
+                    "lang_auto_detect requires a multilingual model; this "
+                    "checkpoint is English-only (.en). Use a non-.en model."
+                )
+            probs = <float *>malloc(max_langs * sizeof(float))
+            if probs == NULL:
+                raise MemoryError("Failed to allocate language probability array")
+            try:
+                result = wh.whisper_lang_auto_detect(
+                    self._ptr(), offset_ms, n_threads, probs)
+                if result < 0:
+                    raise RuntimeError(
+                        f"Language auto-detection failed with error {result}")
+                return result, [probs[i] for i in range(max_langs)]
+            finally:
+                free(probs)
         finally:
-            free(probs)
+            self._busy_lock.release()
 
     # ------------------------------------------------------------------
     # Result accessors. Read state populated by the most recent full()
@@ -2036,3 +2077,89 @@ def lang_str_full(int id):
     if result == NULL:
         return None
     return result.decode('utf-8')
+
+
+cdef struct _Biquad:
+    float b0, b1, b2, a1, a2, r1, r2
+
+
+cdef inline float _biquad_step(_Biquad * q, float x) noexcept nogil:
+    # direct form 2 transposed, as ma_biquad_process_pcm_frame_f32
+    cdef float y = q.b0 * x + q.r1
+    q.r1 = q.b1 * x - q.a1 * y + q.r2
+    q.r2 = q.b2 * x - q.a2 * y
+    return y
+
+
+def resample_linear(const float[::1] samples not None, unsigned int rate_in, unsigned int rate_out):
+    """Resample mono float32 PCM with miniaudio's default linear resampler.
+
+    This is what whisper-cli decodes with: linear interpolation plus an
+    order-4 Butterworth low-pass at min(rate_in, rate_out) / 2, applied to the
+    input when downsampling and to the output when upsampling.
+
+    Returns:
+        ``array('f')`` of ``ceil(len(samples) * rate_out / rate_in)`` samples.
+    """
+    from array import array
+    from math import gcd
+    if rate_in == 0 or rate_out == 0:
+        raise ValueError("sample rates must be positive")
+    cdef Py_ssize_t n = samples.shape[0]
+    if rate_in == rate_out or n == 0:
+        return array("f", samples)
+    cdef unsigned int g = gcd(rate_in, rate_out)
+    cdef unsigned long long r_in = rate_in // g
+    cdef unsigned long long r_out = rate_out // g
+    cdef unsigned long long n_cap = (<unsigned long long>n * r_out + r_in - 1) // r_in
+    out = array("f", bytes(4 * n_cap))
+    cdef float[::1] o = out
+
+    # ma_lpf order 4 = two ma_lpf2 sections, q = 1 / (2 cos((1 + 2i) * pi / 8))
+    cdef _Biquad lpf[2]
+    cdef double fs = max(rate_in, rate_out)
+    cdef double fc = min(rate_in, rate_out) * 0.5
+    cdef double w = 2 * M_PI * fc / fs
+    cdef double s = sin(w), c = cos(w), a, q, a0
+    cdef int i
+    for i in range(2):
+        q = 1 / (2 * cos((1 + 2 * i) * (M_PI / 8)))
+        a = s / (2 * q)
+        a0 = 1 + a
+        lpf[i].b0 = <float>(((1 - c) / 2) / a0)
+        lpf[i].b1 = <float>((1 - c) / a0)
+        lpf[i].b2 = <float>(((1 - c) / 2) / a0)
+        lpf[i].a1 = <float>((-2 * c) / a0)
+        lpf[i].a2 = <float>((1 - a) / a0)
+        lpf[i].r1 = 0
+        lpf[i].r2 = 0
+
+    cdef bint down = rate_in > rate_out
+    cdef unsigned long long adv_int = r_in // r_out, adv_frac = r_in % r_out
+    cdef unsigned long long t_int = 1, t_frac = 0  # 1 loads an input before the first output
+    cdef Py_ssize_t n_in = 0, n_out = 0
+    cdef float x0 = 0, x1 = 0, y, frac
+    with nogil:
+        while n_out < <Py_ssize_t>n_cap:
+            while t_int > 0 and n_in < n:
+                x0 = x1
+                x1 = samples[n_in]
+                if down:
+                    x1 = _biquad_step(&lpf[1], _biquad_step(&lpf[0], x1))
+                n_in += 1
+                t_int -= 1
+            if t_int > 0:
+                break
+            frac = <float>t_frac / <float>r_out
+            y = x0 + (x1 - x0) * frac
+            if not down:
+                y = _biquad_step(&lpf[1], _biquad_step(&lpf[0], y))
+            o[n_out] = y
+            n_out += 1
+            t_int += adv_int
+            t_frac += adv_frac
+            if t_frac >= r_out:
+                t_frac -= r_out
+                t_int += 1
+    # n_out == n_cap by construction; slice (a copy) rather than resize the exported array
+    return out if n_out == <Py_ssize_t>n_cap else out[:n_out]
