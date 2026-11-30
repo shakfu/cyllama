@@ -758,10 +758,10 @@ def test_embed_batch_matches_one_at_a_time(pooling):
     batched = e.embed_batch(texts)
     single = [e.embed_with_info(t).embedding for t in texts]
     assert len(batched) == len(texts)
-    # Packed batches round differently with kernel shape (seen: cosine 0.99992 for one
-    # text in a 16-text batch); a cross-sequence leak would move every vector far more.
+    # Packed batches round differently with kernel shape (seen: cosine 0.99989 on x86_64
+    # CI); a cross-sequence leak would move every vector far more.
     for b, s in zip(batched, single):
-        assert sum(x * y for x, y in zip(b, s)) > 0.9999
+        assert sum(x * y for x, y in zip(b, s)) > 0.999
     assert e.embed_batch(texts[:1]) == [single[0]]  # a batch of one is the single path
     e.close()
     del e

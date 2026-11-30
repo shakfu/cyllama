@@ -15,6 +15,7 @@ cleanly when either model file is missing.
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -39,6 +40,10 @@ pytestmark = [
     pytest.mark.skipif(
         not CORPUS_PATH.exists(),
         reason=f"Test corpus not found at {CORPUS_PATH}",
+    ),
+    pytest.mark.skipif(
+        not hasattr(sqlite3.Connection, "enable_load_extension"),
+        reason="Python built without loadable SQLite extensions",
     ),
 ]
 

@@ -14,6 +14,10 @@ import pytest
 
 from cyllama.rag.store import SqliteVectorStore
 
+pytestmark = pytest.mark.skipif(
+    not hasattr(sqlite3.Connection, "enable_load_extension"),
+    reason="Python built without loadable SQLite extensions",
+)
 
 def _populate(db_path: str) -> None:
     with SqliteVectorStore(dimension=4, db_path=db_path) as store:
