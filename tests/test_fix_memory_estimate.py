@@ -129,7 +129,7 @@ from cyllama.llama.llama_cpp import (LlamaContext, LlamaContextParams, LlamaMode
 logs = []
 set_log_callback(lambda level, text: logs.append(text))
 ggml_backend_load_all()
-mp = LlamaModelParams(); mp.n_gpu_layers = 0
+mp = LlamaModelParams(); mp.n_gpu_layers = 0; mp.use_extra_bufts = False  # no CPU_REPACK copy
 model = LlamaModel(sys.argv[1], mp)
 mib = lambda pat, t: sum(float(x) for x in re.findall(pat + r"\s*=\s*([\d.]+) MiB", t))
 res = {"model": mib("model buffer size", "".join(logs)), "ctx": []}
