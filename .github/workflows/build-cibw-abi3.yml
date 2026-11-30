@@ -229,7 +229,9 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
-          brew install python@3.12
+          # On Intel, python.org 3.12 owns /usr/local/bin/python3.12, so `brew link`
+          # fails after a good install; only the keg is used, so check that instead.
+          brew install python@3.12 || test -x "$(brew --prefix python@3.12)/bin/python3.12"
           "$(brew --prefix python@3.12)/bin/python3.12" -m venv rag-venv
           source rag-venv/bin/activate
           python -m pip install -U pip
