@@ -19,6 +19,7 @@ pytestmark = pytest.mark.skipif(
     reason="Python built without loadable SQLite extensions",
 )
 
+
 def _populate(db_path: str) -> None:
     with SqliteVectorStore(dimension=4, db_path=db_path) as store:
         store.add([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]], ["a", "b"])

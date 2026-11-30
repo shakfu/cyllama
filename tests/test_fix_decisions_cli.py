@@ -671,6 +671,7 @@ def test_cli_prompt_cache(tmp_path):
     data = cache.read_bytes()
     second = _run_cli(*base, "--prompt-cache-ro").stdout
     assert "exact match" in second and "replayed last token" in second
+
     def text(out):  # the greedy continuation; the timing line after it varies per run
         lines = out.splitlines()
         assert lines[-1].startswith("decoded 6 tokens in ")
