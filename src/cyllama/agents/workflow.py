@@ -482,7 +482,7 @@ def _layer_c_node_wrapper(
     Sync functions get a sync wrapper; async functions get an async
     wrapper. The CompiledWorkflow runtime dispatches each appropriately.
     """
-    is_async = asyncio.iscoroutinefunction(user_fn)
+    is_async = inspect.iscoroutinefunction(user_fn)
 
     if is_async:
 
@@ -2094,7 +2094,7 @@ class CompiledWorkflow(Generic[StateT]):
         # Sync vs async dispatch. ``iscoroutinefunction(node.fn)``
         # misses callable instances whose ``__call__`` is async (e.g.
         # ``_SubWorkflowNodeBody``); check the bound method too.
-        _is_async = asyncio.iscoroutinefunction(node.fn) or asyncio.iscoroutinefunction(
+        _is_async = inspect.iscoroutinefunction(node.fn) or inspect.iscoroutinefunction(
             getattr(node.fn, "__call__", None)
         )
         if _is_async:

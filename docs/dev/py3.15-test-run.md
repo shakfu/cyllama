@@ -26,7 +26,7 @@ The pass-count gap is mostly langchain tests, which skip on 3.15 (see below).
 
 - Run: `.venv-315/bin/python -m pytest`.
 
-This tested an editable cp315 build, not the published cp312-abi3 wheel loaded on 3.15. `pyproject.toml` classifiers stop at 3.14.
+This tested an editable cp315 build, not the published cp312-abi3 wheel loaded on 3.15. The wheel was tested on 2026-12-01; see item 5 below.
 
 ## Findings
 
@@ -86,4 +86,4 @@ Run on the M5 Pro (or any non-M1 machine with more RAM) and record results here:
 
 4. Decide the skip condition: keep `Apple M1` prefix, or gate on memory (`hw.memsize` or Metal `recommendedMaxWorkingSetSize`).
 
-5. Still open from the 3.15 run: replace `asyncio.iscoroutinefunction` in `src/cyllama/agents/workflow.py`; retry langchain on 3.15 once `ormsgpack` ships cp315 wheels; test the cp312-abi3 wheel on 3.15.
+5. Closed 2026-12-01: `workflow.py` uses `inspect.iscoroutinefunction`. langchain 1.5.2 installs on 3.15 (`ormsgpack` 1.13.1 ships cp315). The cp312-abi3 1.0.0 wheel on CPython 3.15.2, with langchain, passes the full suite: 3455 passed, 230 skipped, the same as `make test` on 3.13.

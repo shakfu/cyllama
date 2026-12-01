@@ -12,6 +12,8 @@ It combines the performance of compiled Cython wrappers with a simple, high-leve
 
 **[Documentation](https://shakfu.github.io/cyllama/)** | **[PyPI](https://pypi.org/project/cyllama/)** | **[Changelog](CHANGELOG.md)**
 
+For a GUI, see **[cyllama-desktop](https://github.com/shakfu/cyllama-desktop)**, a prototype Electron app built on cyllama. It bundles a cyllama wheel with its own Python, so nothing else needs installing. It covers chat, RAG, agents, workflows, transcription and image generation, and runs locally by default.
+
 ## Features
 
 Status marks: *(experimental)*, *(deprecated)*, *(needs `pip install X`)*. Unmarked features need nothing beyond `pip install cyllama`.
@@ -19,67 +21,104 @@ Status marks: *(experimental)*, *(deprecated)*, *(needs `pip install X`)*. Unmar
 **Text generation (llama.cpp)**
 
 - High-level API -- `complete()`, `chat()`, `LLM`, and the async `AsyncLLM`, `complete_async()`, `chat_async()`
+
 - Streaming -- token iterators and `on_token` callbacks
+
 - Batch generation -- `batch_generate()` decodes several prompts as parallel sequences in one context
+
 - Response cache -- `LLM(cache_size=..., cache_ttl=...)` for repeated prompts with a fixed seed
+
 - Embeddings -- `cyllama embed` and `cyllama.rag.Embedder`, with pooling options
+
 - Multimodal input -- images and audio to vision and audio models via libmtmd (`cyllama.llama.mtmd`)
+
 - Text-to-speech -- `cyllama tts`; OuteTTS with a WavTokenizer vocoder, and libmtmd models such as Qwen3-TTS
+
 - Grammar and JSON-schema constraints -- GBNF grammars and `json_schema_to_grammar` (binding layer)
+
 - LoRA adapters -- applied to a context (binding layer)
+
 - Speculative decoding -- *(deprecated)* `Speculative`; [`tests/examples/speculative_example.py`](tests/examples/speculative_example.py) shows the loop on the public API
+
 - llama.cpp binding -- `cyllama.llama.llama_cpp`, typed Cython wrappers
 
 **Speech recognition (whisper.cpp)**
 
 - Transcription and translation -- `cyllama transcribe` and `cyllama.whisper.WhisperContext`
+
 - Output -- text, SRT, VTT, JSON, with segment and token timestamps
+
 - Language detection, VAD, and DTW token timestamps
+
 - WAV input with no extra package -- `load_wav_file()` reads 8/16/24/32-bit PCM; `resample_audio()` converts to 16 kHz. Convert other formats with ffmpeg first
 
 **Image and video generation (stable-diffusion.cpp)**
 
 - Text-to-image and image-to-image -- `text_to_image()`, `image_to_image()`, `SDContext`, `cyllama sd`
+
 - Models -- SD 1.x/2.x, SDXL, SD3, FLUX, FLUX2, Z-Image
+
 - Inpainting, ControlNet, LoRA
+
 - Video -- `SDContext.generate_video()` with Wan, LTX-2, HunyuanVideo, LingBot-Video, MiniMax-H3
+
 - Upscaling -- ESRGAN via `Upscaler`
 
 **RAG (`cyllama.rag`)**
 
 - End-to-end pipeline -- `RAG` and `AsyncRAG`: load, chunk, embed, retrieve, generate; `cyllama rag` on the command line
+
 - Vector stores behind one `VectorStoreProtocol`:
   - sqlite-vector, the bundled default, with quantized search
+
   - sqlite-vec *(needs `pip install sqlite-vec`)*
+
   - Chroma *(needs `pip install chromadb`)*
+
   - Qdrant *(needs `pip install qdrant-client`)*
+
   - pgvector *(needs `pip install "psycopg[binary]" pgvector`)*
+
 - Hybrid search -- `HybridStore`: vector search plus SQLite FTS5 keyword search
+
 - Reranking -- cross-encoder `Reranker`, enabled with `RAGConfig.rerank`
+
 - Loaders -- text, Markdown, JSON, JSONL, directories; PDF *(needs one of pypdf, pymupdf, pdfminer.six or docling)*
 
 **Agents (`cyllama.agents`)**
 
 - Agent types -- `ReActAgent`, `ConstrainedAgent` (grammar-constrained JSON tool calls), `ContractAgent` (pre/post conditions); `cyllama agent run`
+
 - Tools -- `@tool` with JSON-Schema bounds on arguments via `Annotated[]` (`Ge`, `Le`, `Pattern`, ...), per-tool timeouts and argument coercion
+
 - Composition -- `agent_as_tool`, `TieredAgentTeam`, `ReflectionLoop`
+
 - Workflow runtime -- DAG workflows over agents and functions, with conditional edges and parallel nodes (`cyllama.agents.workflow`)
+
 - Memory and sessions -- `SemanticMemory`; memory, file and SQLite session stores in `cyllama.agents.session`
+
 - MCP client -- `McpClient`: tools and resources from MCP servers over stdio or Streamable HTTP
+
 - ACP agent server -- *(experimental)* `cyllama agent acp` serves an agent to ACP editors such as Zed
 
 **Serving and integrations**
 
 - OpenAI-compatible servers -- `EmbeddedServer` (cpp-httplib) and `PythonServer`: chat completions, streaming and embeddings; `cyllama server`. Requests with `tools` or `response_format` are rejected; `LlamaServer` launches upstream llama-server for those
+
 - OpenAI-style client -- `cyllama.integrations.OpenAIClient`, in process, no server
+
 - LangChain -- `CyllamaLLM` and tool adapters *(needs `pip install langchain-core`)*
 
 **Cross-cutting**
 
 - GPU backends -- Metal, CUDA, ROCm, Vulkan and SYCL wheels; OpenCL from source
+
 - GPU layer estimate -- `estimate_gpu_layers()` and `cyllama memory` return the `n_gpu_layers` that fits a memory budget
+
 - Hugging Face downloads -- `download_model()`, `list_cached_models()` (binding layer)
+
 - GGUF inspection -- `GGUFContext` (binding layer)
+
 - No runtime dependencies -- `pip install cyllama` installs no other package
 
 ## Installation
@@ -127,7 +166,7 @@ print(build_config.backend())                 # full per-backend config dict
 
 ### Python version & wheels
 
-cyllama requires **Python 3.12+**. Wheels use the CPython stable ABI (abi3), so one wheel per platform covers 3.12 and later.
+cyllama requires **Python 3.12+**. Wheels use the CPython stable ABI (abi3), so one wheel per platform covers 3.12 and later. CI tests that wheel on 3.12 through 3.15.
 
 On Python 3.10 or 3.11, install `cyllama<0.3.0`, the last release with per-version wheels.
 

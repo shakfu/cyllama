@@ -2376,7 +2376,7 @@ for chunk in complete("Write a long essay", model_path="model.gguf",
 
 ## Version Compatibility
 
-- **Python**: >=3.12 (abi3 wheels; tested on 3.13). For 3.10/3.11 install `cyllama<0.3.0`.
+- **Python**: >=3.12 (abi3 wheels; tested on 3.12-3.15). For 3.10/3.11 install `cyllama<0.3.0`.
 
 - **llama.cpp, whisper.cpp, stable-diffusion.cpp**: pinned in `scripts/versions.toml`; `build_config.versions()` reports them at runtime
 

@@ -28,6 +28,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ### Changed
 
+- **Python 3.15 is supported.** The cp312-abi3 wheel passes the full suite on CPython 3.15.2, and CI smoke-tests it on 3.15. Workflow node dispatch uses `inspect.iscoroutinefunction`; the `asyncio` version is deprecated and goes in 3.16.
+
 - **Server defaults follow llama-server.** An omitted `max_tokens` generates to end of generation or a full context, instead of 100 tokens. An omitted `seed` is random, instead of a fixed 1337.
 
 - **`cyllama transcribe` resets the decoder context per input file**, as upstream's default `no_context=True` does. With the model loaded once, each file was decoded with the previous file's text as its prompt.
