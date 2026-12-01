@@ -1,6 +1,8 @@
 # Threading and concurrency in cyllama
 
-> **The rule:** use one context per thread. Do not call into a context, or close it, while another call on it is running. > > This applies to `LLM`, `Embedder`, `WhisperContext`, `SDContext`, and the low-level `LlamaContext`, `LlamaSampler`, `MtmdContext` and `MtmdAudioGenerator`. cyllama checks it at runtime. A violation raises `RuntimeError`; the guard never blocks or waits.
+> **The rule:** use one context per thread. Do not call into a context, or close it, while another call on it is running.
+>
+> This applies to `LLM`, `Embedder`, `WhisperContext`, `SDContext`, and the low-level `LlamaContext`, `LlamaSampler`, `MtmdContext` and `MtmdAudioGenerator`. cyllama checks it at runtime. A violation raises `RuntimeError`; the guard never blocks or waits. `LLM.close()` is the exception: it is unguarded, because the garbage collector can run it on any thread. It drops the context, and a running call finishes on its own reference.
 
 This page is for users writing multi-threaded or async code with cyllama. It covers:
 

@@ -202,13 +202,16 @@ image.save("cat.png")
 Transcribe audio with Whisper:
 
 ```python
-from cyllama.whisper import WhisperContext, WhisperFullParams
+from cyllama.whisper import WhisperContext, WhisperFullParams, load_wav_file, resample_audio
 
 ctx = WhisperContext("models/ggml-base.en.bin")
 params = WhisperFullParams()
 params.language = "en"
 
-# samples must be 16kHz mono float32
+# whisper expects 16 kHz mono float32
+samples, rate = load_wav_file("audio.wav")
+if rate != 16000:
+    samples = resample_audio(samples, rate)
 ctx.full(samples, params)
 
 for i in range(ctx.full_n_segments()):

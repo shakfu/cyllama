@@ -235,7 +235,7 @@ params.pulid_weights_path = None              # Optional PuLID weights
 params.rpc_servers = None                     # Optional RPC backends "host:port,..."
 
 # Boolean flags
-params.enable_mmap = True                     # Enable memory-mapped loading
+params.enable_mmap = False                    # Memory-mapped loading
 params.diffusion_flash_attn = False           # Flash attention
 params.diffusion_conv_direct = False          # Direct convolution
 params.vae_conv_direct = False                # VAE direct convolution
@@ -720,8 +720,8 @@ python -m cyllama.sd controlnet \
 python -m cyllama.sd video \
     --model models/wan2.1.gguf \
     --prompt "a cat walking" \
-    --video-frames 16 \
-    --fps 24
+    --video-frames 16
+# Writes output_0000.png ... output_0015.png. --fps is accepted but has no effect.
 
 # Image to video
 python -m cyllama.sd video \

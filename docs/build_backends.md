@@ -251,7 +251,7 @@ make build-sycl
 
 **Requirements:**
 
-- AMD GPU with ROCm support (gfx90a, gfx942, gfx1100, or newer)
+- AMD GPU with ROCm support (`cyllama-rocm` wheels target gfx90a, gfx942 and gfx1100; source builds can target newer)
 
 - ROCm 6.3+ installed (the `cyllama-rocm` wheels are built with ROCm 6.3)
 

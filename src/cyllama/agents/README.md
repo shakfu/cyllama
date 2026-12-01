@@ -76,7 +76,7 @@ agent = ConstrainedAgent(
     llm=llm,
     tools=[tool1, tool2],
     max_iterations=10,
-    format="json",           # or "json_array", "function_call"
+    format="json",           # stored only; grammar is always answer-or-tool
     allow_reasoning=False,   # Optional reasoning field
     use_cache=True          # Cache grammars for performance
 )

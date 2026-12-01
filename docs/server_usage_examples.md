@@ -30,7 +30,7 @@ Both servers serve a model from your Python process, for local scripts and tools
 
 - `finish_reason`: `"length"` when generation ran out of `max_tokens` or context, otherwise `"stop"`
 
-They do not implement `tools` / `tool_calls`, `response_format` (JSON mode), `logprobs`, `n` > 1, or `/v1/completions`. A request that sets one of these fields gets 400 naming the field. `/v1/completions` returns 404. Empty or default values pass, such as `"tools": []`, `"response_format": {"type": "text"}`, `"n": 1` or `"logprobs": false`.
+They do not implement `tools` / `tool_calls`, `functions`, `response_format` (JSON mode), `logprobs`, `n` > 1, or `/v1/completions`. A request that sets one of these fields gets 400 naming the field. `/v1/completions` returns 404. Empty or default values pass, such as `"tools": []`, `"response_format": {"type": "text"}`, `"n": 1` or `"logprobs": false`.
 
 For a client that needs those features, run upstream `llama-server` through [`LlamaServer`](api_reference.md#llamaserver). It is a separate process with the full llama.cpp server API. cyllama does not ship the binary. Get it from one of:
 
@@ -38,9 +38,9 @@ For a client that needs those features, run upstream `llama-server` through [`Ll
 
 - Homebrew: `brew install llama.cpp`
 
-- `make llama-server` in a cyllama checkout (CPU only, built from cyllama's pinned llama.cpp)
+- `make llama-server` in a cyllama checkout (built from cyllama's pinned llama.cpp; Metal on macOS, CPU elsewhere)
 
-`LlamaServer` finds the binary on `PATH`, or takes `server_binary=`.
+`LlamaServer` looks in `thirdparty/llama.cpp/bin`, `build/llama.cpp/bin` and `build/llama-server/bin` of a cyllama checkout, then on `PATH`. `server_binary=` overrides the search.
 
 ## Basic Usage
 

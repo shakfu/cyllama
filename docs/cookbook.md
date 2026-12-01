@@ -124,25 +124,13 @@ class SimpleChatbot:
         # Add user message
         self.history.append({"role": "user", "content": user_message})
 
-        # Format conversation
-        prompt = self._format_history()
-
-        # Generate response
-        response = self.gen(prompt, config=self.config).text
+        # chat() formats the history with the model's chat template
+        response = self.gen.chat(self.history, config=self.config).text
 
         # Add assistant response
         self.history.append({"role": "assistant", "content": response})
 
         return response
-
-    def _format_history(self) -> str:
-        parts = []
-        for msg in self.history:
-            role = msg["role"].capitalize()
-            content = msg["content"]
-            parts.append(f"{role}: {content}")
-        parts.append("Assistant:")
-        return "\n\n".join(parts)
 
     def clear_history(self):
         system_prompt = self.history[0] if self.history else None
@@ -166,9 +154,8 @@ class StreamingChatbot:
 
     def chat_stream(self, message: str):
         """Yield response chunks as they're generated."""
-        prompt = f"User: {message}\n\nAssistant:"
-
-        for chunk in self.gen(prompt, config=self.config, stream=True):
+        messages = [{"role": "user", "content": message}]
+        for chunk in self.gen.chat(messages, config=self.config, stream=True):
             yield chunk
 
 # Usage
@@ -376,12 +363,12 @@ def create_memory_efficient_generator(model_path: str, available_memory_mb: int)
 ```python
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
-from cyllama import LLM, GenerationConfig
+from cyllama import AsyncLLM, GenerationConfig
 
 app = FastAPI()
 
-# Initialize generator at startup
-generator = LLM("models/llama.gguf")
+# AsyncLLM serializes concurrent requests on one context
+generator = AsyncLLM("models/llama.gguf")
 
 class GenerateRequest(BaseModel):
     prompt: str
@@ -398,7 +385,7 @@ async def generate_text(request: GenerateRequest):
             max_tokens=request.max_tokens,
             temperature=request.temperature
         )
-        result = generator(request.prompt, config=config)
+        result = await generator(request.prompt, config=config)
         return GenerateResponse(text=result.text)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -412,9 +399,12 @@ async def generate_text(request: GenerateRequest):
 from flask import Flask, request, Response, stream_with_context
 from cyllama import LLM, GenerationConfig
 import json
+import threading
 
 app = Flask(__name__)
 generator = LLM("models/llama.gguf")
+# Flask serves requests on threads; one LLM must not run two calls at once
+generator_lock = threading.Lock()
 
 @app.route("/generate-stream", methods=["POST"])
 def generate_stream():
@@ -426,8 +416,9 @@ def generate_stream():
     )
 
     def generate():
-        for chunk in generator(prompt, config=config, stream=True):
-            yield f"data: {json.dumps({'text': chunk})}\n\n"
+        with generator_lock:  # held for the whole stream
+            for chunk in generator(prompt, config=config, stream=True):
+                yield f"data: {json.dumps({'text': chunk})}\n\n"
 
     return Response(
         stream_with_context(generate()),

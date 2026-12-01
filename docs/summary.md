@@ -14,7 +14,7 @@ The llama.cpp integration provides multiple layers of API access:
 
 - **Server Implementations**: OpenAI-compatible REST APIs via EmbeddedServer or PythonServer
 
-- **Advanced Features**: Speculative decoding, context caching, GGUF manipulation
+- **Advanced Features**: Context caching, GGUF manipulation, speculative decoding (deprecated)
 
 Key configuration options include `temperature`, `top_p`, `top_k` for sampling control, and `n_gpu_layers`, `n_ctx`, `n_batch` for performance tuning.
 

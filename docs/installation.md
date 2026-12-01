@@ -185,7 +185,8 @@ Cyllama uses **scikit-build-core** with CMake for building the Cython extensions
 | `make` | Full build (dependencies + editable install) |
 | `make build-<backend>` | Static build for a specific backend (e.g. `build-cuda`) |
 | `make build-<backend>-dynamic` | Dynamic build for a specific backend (e.g. `build-cuda-dynamic`) |
-| `make wheel` | Build wheel for distribution |
+| `make wheel` | Build a wheel for the current Python version |
+| `make wheel-abi3` | Build an abi3 wheel (cp312+), the release format |
 | `make wheel-<backend>` | Static wheel for a specific backend |
 | `make wheel-<backend>-dynamic` | Dynamic wheel for a specific backend |
 | `make clean` | Remove build artifacts and dynamic libs |
@@ -198,11 +199,11 @@ Cyllama uses **scikit-build-core** with CMake for building the Cython extensions
 To build a distributable wheel:
 
 ```bash
-make wheel
-# Creates wheel in dist/
+make wheel-abi3
+# Creates a cp312-abi3 wheel in dist/
 ```
 
-The wheel includes all compiled extensions and can be installed on systems with matching platform/Python version.
+The abi3 wheel installs on any CPython 3.12 or later on the same platform. Published releases use this format. `make wheel` builds a wheel tied to the current Python version.
 
 ## Installing Models
 

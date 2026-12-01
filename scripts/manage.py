@@ -3097,7 +3097,7 @@ class Application(ShellCmd, metaclass=MetaCommander):
     @opt("-s", "--shared", "build shared libraries")
     @opt("-a", "--all", "build all")
     @opt("-D", "--deps-only", "build dependencies only, skip editable install")
-    @opt("--dynamic", "-Y", "download pre-built llama.cpp release (dynamic linking)")
+    @opt("--dynamic", "-Y", "dynamic linking; source build unless SD_USE_VENDORED_GGML=1")
     @option(
         "--no-sd-examples", help="skip building stable-diffusion.cpp examples (sd-cli, sd-server)", action="store_true"
     )

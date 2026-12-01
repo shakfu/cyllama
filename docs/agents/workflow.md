@@ -1,6 +1,6 @@
 # DAG-based agent workflow orchestration
 
-**Implementation specification for `src/cyllama/agents/workflow.py`.** This document records the design as built. Ports byte-identical to `inferna` modulo namespace.
+**Implementation specification for `src/cyllama/agents/workflow.py`.** This document records the design as built.
 
 ## 1. Thesis
 
@@ -142,15 +142,13 @@ When using only the decorator API, the state schema is **derived**: each node's 
 def search(query: str) -> list[str]: ...
 ```
 
-is equivalent to:
+derives:
 
 ```python
-class _AutoState(TypedDict):
-    query: str
-    search: list[str]
+{"search": list[str], "query": typing.Any}
 ```
 
-`query` is in the schema because some node consumes it; `search` is in the schema because the node named `search` produces it. The derived schema is available on `flow.derived_state_schema` after compilation.
+`query` is in the schema because some node consumes it; `search` is in the schema because the node named `search` produces it. Only node outputs take their annotated type; consumed inputs are typed `Any`. The derived schema is available on `flow.derived_state_schema` after compilation.
 
 ### 4.3 Reducer semantics
 
@@ -204,9 +202,10 @@ class Workflow(Generic[StateT]):
     # Static graph building
     def add_node(
         self,
-        name: str,
-        fn: Callable[[StateT], dict],
+        name_or_fn: str | Callable[..., Any],
+        fn: Callable[[StateT], dict] | None = None,
         *,
+        name: str | None = None,
         timeout: float | None = None,
     ) -> None: ...
 
@@ -903,7 +902,7 @@ result = flow.compile().run({"task": "..."})
 
 ```python
 inner_flow = Workflow()
-# ... build inner_flow as in 15.1 ...
+# ... build inner_flow as in 12.1 ...
 
 # Now use it as a worker in a higher-level multi-agent setup:
 from cyllama.agents import TieredAgentTeam, AgentRole, ReActAgent

@@ -93,9 +93,9 @@ rag = RAG(
 
 Both slots are typed as structural protocols (`EmbedderProtocol`, `VectorStoreProtocol` in `cyllama.rag.types`). Alternative backends — OpenAI embeddings, Qdrant, Chroma, pgvector, an in-house service — only need to implement the handful of methods the RAG layer actually calls to become drop-in replacements. See:
 
-- [Embedder — Pluggable Backends](rag_embedder.md#pluggable-backends--embedderprotocol)
+- [Embedder — Pluggable Backends](rag_embedder.md#pluggable-backends-embedderprotocol)
 
-- [SqliteVectorStore — Pluggable Backends](rag_vectorstore.md#pluggable-backends--vectorstoreprotocol)
+- [SqliteVectorStore — Pluggable Backends](rag_vectorstore.md#pluggable-backends-vectorstoreprotocol)
 
 Omit the argument to fall back to the defaults (`Embedder` over a local GGUF embedding model and `SqliteVectorStore`).
 

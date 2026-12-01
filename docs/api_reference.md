@@ -1682,14 +1682,15 @@ Speech-to-text transcription using whisper.cpp. See [Whisper.cpp Integration](wh
 ### Quick Start
 
 ```python
-from cyllama.whisper import WhisperContext, WhisperFullParams
-import numpy as np
+from cyllama.whisper import WhisperContext, WhisperFullParams, load_wav_file, resample_audio
 
 # Load model
 ctx = WhisperContext("models/ggml-base.en.bin")
 
 # Audio must be 16kHz mono float32
-samples = load_audio_as_float32("audio.wav")  # Your audio loading function
+samples, rate = load_wav_file("audio.wav")
+if rate != 16000:
+    samples = resample_audio(samples, rate)
 
 # Transcribe
 params = WhisperFullParams()
@@ -2222,7 +2223,7 @@ python -m cyllama.sd txt2img \
 python -m cyllama.sd img2img --model M --init-img INPUT --prompt "..." --output OUT
 python -m cyllama.sd inpaint --model M --init-img INPUT --mask MASK --prompt "..." --output OUT
 python -m cyllama.sd controlnet --model M --control-net CN --control-image C --prompt "..." --output OUT
-python -m cyllama.sd video --model M --prompt "..." --output frames/
+python -m cyllama.sd video --model M --prompt "..." --output frames/clip.png  # writes frames/clip_0000.png, ...
 
 # Upscale image
 python -m cyllama.sd upscale \

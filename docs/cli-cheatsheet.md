@@ -462,12 +462,12 @@ All generation subcommands (`txt2img`, `img2img`, `inpaint`, `controlnet`, `vide
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `--video-frames` | int | 16 | Number of video frames |
-| `--fps` | int | 24 | Frames per second for output |
+| `--fps` | int | 24 | Accepted but has no effect; frames are saved as PNG files |
 | `-i, --init-img` | string | | Path to init image |
 | `--end-img` | string | | Path to end image (for flf2v) |
 | `--moe-boundary` | float | 0.875 | MoE boundary for Wan2.2 |
 
-`video` has no `-b`, `--clip-skip`, `--slg-scale`, VAE tiling or preview options. Its `-W`/`-H` default to 512.
+`video` saves numbered PNG frames, `<output base>_0000.png` onward. It has no `-b`, `--clip-skip`, `--slg-scale`, VAE tiling or preview options. Its `-W`/`-H` default to 512.
 
 ### Sampler Options
 
@@ -662,7 +662,7 @@ cyllama memory models/llama.gguf --gpu-memory "4096,4096" --ctx-size 4096
 | `model_path` | positional | (required) | Path to GGUF model file |
 | `--gpu-memory` | string | | Available GPU memory in MB (multi-GPU: `"4096,4096"`) |
 | `--ctx-size` | int | 2048 | Context size |
-| `--batch-size` | int | 1 | Batch size |
+| `--batch-size` | int | 2048 | llama.cpp `n_batch` |
 | `--n-parallel` | int | 1 | Number of parallel sequences |
 | `--kv-cache-type` | choice | f16 | KV cache precision: `f16`, `f32` |
 | `--overview-only` | flag | | Show only memory overview |

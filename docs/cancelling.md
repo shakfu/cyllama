@@ -23,7 +23,7 @@ Both layers are wired by a single call: `llm.cancel()`.
 
 ## What "abort" means
 
-`ggml_abort_callback` is cooperative: when it returns non-zero, ggml stops scheduling further ops in the current graph and `llama_decode` returns early. **The process is not killed.** Control returns to Python normally, the partially-produced tokens are yielded, and the `LLM` object remains reusable for the next call. Only the in-progress batch is discarded.
+`ggml_abort_callback` is cooperative: when it returns non-zero, ggml stops scheduling further ops in the current graph and `llama_decode` returns early. **The process is not killed.** Control returns to Python normally, the partially-produced tokens are yielded, `Response.finish_reason` is `"cancelled"`, and the `LLM` object remains reusable for the next call. Only the in-progress batch is discarded.
 
 The cancel flag auto-clears at the start of each generation, so a stale `cancel()` does not leak into the next call.
 
@@ -89,23 +89,26 @@ from cyllama import LLM, GenerationConfig
 
 app = FastAPI()
 llm = LLM("models/Llama-3.2-1B-Instruct-Q8_0.gguf")
+# One stream at a time: a second concurrent call on llm raises RuntimeError
+llm_lock = asyncio.Lock()
 
 @app.get("/stream")
 async def stream(request: Request, prompt: str):
     async def gen():
-        loop = asyncio.get_running_loop()
-        it = iter(llm(prompt, config=GenerationConfig(max_tokens=2048), stream=True))
-        try:
-            while True:
-                if await request.is_disconnected():
-                    llm.cancel()           # aborts mid-decode
-                    break
-                chunk = await loop.run_in_executor(None, next, it, None)
-                if chunk is None:
-                    break
-                yield f"data: {chunk}\n\n"
-        finally:
-            llm.cancel()                   # idempotent; safe on normal exit too
+        async with llm_lock:
+            loop = asyncio.get_running_loop()
+            it = iter(llm(prompt, config=GenerationConfig(max_tokens=2048), stream=True))
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        llm.cancel()           # aborts mid-decode
+                        break
+                    chunk = await loop.run_in_executor(None, next, it, None)
+                    if chunk is None:
+                        break
+                    yield f"data: {chunk}\n\n"
+            finally:
+                llm.cancel()                   # idempotent; safe on normal exit too
 
     return StreamingResponse(gen(), media_type="text/event-stream")
 ```
@@ -137,11 +140,12 @@ API: `WhisperContext.cancel()`, `WhisperContext.cancel_requested`, `WhisperConte
 ### Ctrl-C during transcription
 
 ```python
-import numpy as np
-from cyllama.whisper.whisper_cpp import WhisperContext, WhisperFullParams
+from cyllama.whisper import WhisperContext, WhisperFullParams, load_wav_file, resample_audio
 
 ctx = WhisperContext("models/ggml-base.en.bin")
-samples = load_pcm_16khz_mono_float32(...)  # 1-D float32 ndarray
+samples, rate = load_wav_file("audio.wav")
+if rate != 16000:
+    samples = resample_audio(samples, rate)
 
 params = WhisperFullParams()
 params.language = "en"
@@ -197,7 +201,7 @@ Limitations:
 
 - **No Ctrl-C.** `SDContext` has no `install_sigint_handler()` or `cancel_requested`. SIGINT during a main-thread `generate()` is deferred: the call runs to completion, then `KeyboardInterrupt` raises and the images are discarded.
 
-- **Cancellation raises `RuntimeError`.** `LLM` ends the stream and returns the partial output; `WhisperContext` raises `InterruptedError`; `SDContext` raises the same `RuntimeError("Image generation failed")` as a real failure.
+- **Cancellation raises `RuntimeError`.** `LLM` ends the stream and returns the partial output with `finish_reason="cancelled"`; `WhisperContext` raises `InterruptedError`; `SDContext` raises the same `RuntimeError("Image generation failed")` as a real failure.
 
 - **`upscale` and `convert` cannot be cancelled.** They do not take an `sd_ctx_t`, so the cancel flag does not reach them.
 
@@ -213,6 +217,6 @@ The CLI (`python -m cyllama.sd`) stops on Ctrl-C via process isolation. `txt2img
 
 - **Custom abort callbacks.** `LLM` auto-installs the cancel callback on every context creation. Calling `LlamaContext.set_abort_callback()` with a Python callable overrides it. It raises `RuntimeError` during a decode, so set it between calls. To combine user logic with cancellation, consult `ctx.cancel` (or your own state) inside that Python callback.
 
-- **Concurrency.** `cancel()` and the `LlamaContext.cancel` setter only set a flag. They take no busy guard, so they are safe from a signal handler or another thread during a call. Other calls on the same `LLM`, `LlamaContext` or `WhisperContext` raise `RuntimeError` while a call runs, and so does `close()`. Cancel, wait for the call to return, then close. See [Threading](threading.md).
+- **Concurrency.** `cancel()` and the `LlamaContext.cancel` setter only set a flag. They take no busy guard, so they are safe from a signal handler or another thread during a call. Other calls on the same `LLM`, `LlamaContext` or `WhisperContext` raise `RuntimeError` while a call runs. So does `close()` on `LlamaContext` or `WhisperContext`. `LLM.close()` does not raise; the running call keeps its own reference to the context. Cancel, wait for the call to return, then close. See [Threading](threading.md).
 
 - **Stable Diffusion.** `SDContext.cancel()` works from another thread, but Ctrl-C reaches only the CLI. See [Stable Diffusion](#stable-diffusion) above.

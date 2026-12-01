@@ -43,7 +43,7 @@ print(response)
 
 This documentation is organized into several parts:
 
-**Llama.cpp** - Text generation with large language models, including the high-level API, streaming, batch processing, server implementations, and advanced features like speculative decoding and context caching.
+**Llama.cpp** - Text generation with large language models, including the high-level API, streaming, batch processing, server implementations, and advanced features like context caching and (deprecated) speculative decoding.
 
 **Whisper.cpp** - Speech-to-text transcription with support for timestamps, translation, and voice activity detection.
 

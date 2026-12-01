@@ -320,7 +320,7 @@ print(response)  # Just works!
 
 # But also provides structured data
 print(f"Text: {response.text}")
-print(f"Finish reason: {response.finish_reason}")
+print(f"Finish reason: {response.finish_reason}")  # "stop", "length", "cancelled" or "error"
 
 # Access generation statistics
 if response.stats:
@@ -603,8 +603,8 @@ config = GenerationConfig(n_ctx=4096, max_tokens=512)
 # Reduce GPU layers
 config = GenerationConfig(n_gpu_layers=10)
 
-# Reduce context size
-config = GenerationConfig(n_ctx=1024)
+# Reduce context size (n_ctx=None sizes it to prompt + max_tokens)
+config = GenerationConfig(max_tokens=256)
 
 # Reduce batch size
 config = GenerationConfig(n_batch=128)

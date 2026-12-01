@@ -206,20 +206,30 @@ params.token_timestamps = False
 params.temperature = 0.0
 ```
 
+### Voice Activity Detection
+
+`full()` runs VAD when `params.vad = True` and `params.vad_model_path` names a VAD model. It uses whisper.cpp's default VAD settings.
+
+```python
+params = WhisperFullParams()
+params.vad = True
+params.vad_model_path = "models/ggml-silero-v6.2.0.bin"
+```
+
 ### WhisperVadParams
 
-Voice activity detection parameters.
+Settings for standalone VAD. Only `WhisperVadContext` reads them; `full()` does not. `WhisperVadContext` is not exported from `cyllama.whisper`; import it from `cyllama.whisper.whisper_cpp`.
 
 ```python
 from cyllama.whisper import WhisperVadParams
 
-vad = WhisperVadParams()
-vad.threshold = 0.6              # VAD threshold (0-1)
-vad.min_speech_duration_ms = 250 # Minimum speech duration
+vad = WhisperVadParams()           # values shown are the defaults
+vad.threshold = 0.5                # VAD threshold (0-1)
+vad.min_speech_duration_ms = 250   # Minimum speech duration
 vad.min_silence_duration_ms = 100  # Minimum silence duration
-vad.max_speech_duration_s = 30.0 # Maximum speech segment
-vad.speech_pad_ms = 30           # Padding around speech
-vad.samples_overlap = 0.0        # Sample overlap
+vad.max_speech_duration_s = 3.4e38 # Maximum speech segment (FLT_MAX: no limit)
+vad.speech_pad_ms = 30             # Padding around speech
+vad.samples_overlap = 0.1          # Overlap between segments, in seconds
 ```
 
 ### Sampling Strategies
@@ -485,11 +495,13 @@ if not model_path.endswith('.bin'):
 ### Audio Issues
 
 ```python
-# Verify audio format
+# Verify audio format (works for numpy arrays and array('f'))
+import numpy as np
+a = np.asarray(samples)
 print(f"Sample rate: {rate}")
-print(f"Dtype: {samples.dtype}")
-print(f"Shape: {samples.shape}")
-print(f"Range: [{samples.min():.2f}, {samples.max():.2f}]")
+print(f"Dtype: {a.dtype}")
+print(f"Shape: {a.shape}")
+print(f"Range: [{a.min():.2f}, {a.max():.2f}]")
 
 # Should be: 16000, float32, (N,), [-1.0, 1.0]
 ```

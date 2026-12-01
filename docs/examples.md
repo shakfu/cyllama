@@ -106,13 +106,8 @@ class Chatbot:
     def chat(self, message: str) -> str:
         self.history.append({"role": "user", "content": message})
 
-        # Format as conversation
-        prompt = "\n".join(
-            f"{m['role'].title()}: {m['content']}"
-            for m in self.history
-        ) + "\nAssistant:"
-
-        response = self.llm(prompt, config=self.config).text
+        # chat() formats the history with the model's chat template
+        response = self.llm.chat(self.history, config=self.config).text
         self.history.append({"role": "assistant", "content": response})
         return response
 
@@ -270,30 +265,14 @@ if __name__ == "__main__":
 #!/usr/bin/env python3
 """Transcribe an audio file with timestamps."""
 
-from cyllama.whisper import WhisperContext, WhisperFullParams
-import numpy as np
+from cyllama.whisper import WhisperContext, WhisperFullParams, load_wav_file, resample_audio
 
-def load_audio(path: str) -> np.ndarray:
-    """Load audio file as 16kHz mono float32."""
-    from scipy.io import wavfile
-    from scipy import signal
-
-    rate, data = wavfile.read(path)
-
-    # Convert to mono
-    if len(data.shape) > 1:
-        data = data.mean(axis=1)
-
-    # Convert to float32
-    if data.dtype == np.int16:
-        data = data.astype(np.float32) / 32768.0
-
-    # Resample to 16kHz
+def load_audio(path: str):
+    """Load a PCM WAV file as 16 kHz mono float32."""
+    samples, rate = load_wav_file(path)  # 8/16/24/32-bit PCM, channels averaged
     if rate != 16000:
-        num_samples = int(len(data) * 16000 / rate)
-        data = signal.resample(data, num_samples)
-
-    return data.astype(np.float32)
+        samples = resample_audio(samples, rate)
+    return samples
 
 def transcribe(audio_path: str, model_path: str) -> list:
     ctx = WhisperContext(model_path)

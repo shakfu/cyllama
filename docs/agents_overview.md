@@ -322,7 +322,7 @@ result = agent.run("What is 100 / 4?")
 | `max_iterations` | `int` | `10` | Maximum tool call cycles |
 | `verbose` | `bool` | `False` | Print actions to stdout |
 | `generation_config` | `ConstrainedGenerationConfig` | default | Generation settings |
-| `format` | `str` | `"json"` | Output format (`json`, `json_array`, `function_call`) |
+| `format` | `str` | `"json"` | Validated and stored; does not change the grammar. The agent always uses the answer-or-tool grammar |
 | `allow_reasoning` | `bool` | `False` | Include reasoning field |
 | `use_cache` | `bool` | `True` | Cache compiled grammars |
 | `detect_loops` | `bool` | `True` | Enable loop detection |
@@ -729,7 +729,7 @@ Capabilities:
 
 - **Contracts** -- `WorkflowInvariant` predicates check the running state after each node; same `ContractPolicy` semantics as `ContractAgent` (IGNORE / OBSERVE / ENFORCE / QUICK_ENFORCE) with per-invariant policy overrides.
 
-- **Reducers** -- multi-writer state keys require an explicit reducer registered via `Workflow(reducers={"key": reducer.append})`; the built-in namespace exposes `append`, `extend`, `merge_dict`, `add`, and `last`. Runtime detects unreduced multi-writer collisions and raises `WorkflowExecutionError`.
+- **Reducers** -- multi-writer state keys require an explicit reducer registered via `Workflow(reducers={"key": reducer.append})`; the built-in namespace exposes `append`, `extend`, `merge_dict`, `add`, and `last`. An unreduced multi-writer collision fails the run with `WorkflowExecutionError`; `run()` returns `WorkflowResult(success=False)`.
 
 - **AgentProtocol compliance via adapter** -- `flow.run(**kwargs)` is the workflow's native API; `flow.as_agent().run("task")` is the `AgentProtocol` shape (binds `task` to `state[task_param]`, returns `AgentResult`). The explicit adapter keeps the native and protocol shapes from colliding. `WorkflowResult` also exposes `answer` / `steps` / `iterations` convenience properties so direct callers can read the projected output without going through the adapter.
 

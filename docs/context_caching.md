@@ -148,7 +148,7 @@ Parameters:
 
 2. **Consistent memory usage**: Reusing contexts prevents memory fragmentation
 
-3. **Faster subsequent generations**: Only the KV cache needs to be cleared, not the entire context
+3. **Faster subsequent generations**: The KV cache keeps the shared prompt prefix (see [KV Cache Reuse](#kv-cache-reuse)); only the rest is decoded
 
 ### When to Force Recreation
 

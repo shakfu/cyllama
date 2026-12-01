@@ -154,7 +154,7 @@ The wrapped tool is named `"{server_name}/{agent_name}"` -- the namespaced forma
 
 ## 6. Memory-Augmented Agents
 
-**Status: partial — short-term and episodic memory only.**
+**Status: first-class.** Short-term, episodic and semantic memory. `SemanticMemory.forget()` is not implemented.
 
 cyllama ships three session-storage backends in `src/cyllama/agents/session.py`:
 
@@ -298,7 +298,7 @@ flow.set_entry("classify")
 result = flow.run(query="...")
 ```
 
-A workflow's native API is kwargs-only (`flow.run(**state)`); to plug it into the multi-agent layer, call `flow.as_agent()` to get an `AgentProtocol`-conformant adapter. `agent_as_tool(flow.as_agent(), ...)`, `ReflectionLoop(flow.as_agent(), critic.as_agent(), ...)`, and `TieredAgentTeam(workers=[AgentRole("research", flow.as_agent(), ...)])` all work via the same explicit-adapter pattern. Workflows nest one inside another via `workflow_node(inner, name="research")`; inner events forward into the outer event stream with `source` / `parent_event_id` set so streaming UIs can render the tree.
+A workflow's native API is kwargs-only (`flow.run(**state)`); to plug it into the multi-agent layer, call `flow.as_agent()` to get an `AgentProtocol`-conformant adapter. `agent_as_tool(flow.as_agent(), ...)`, `ReflectionLoop(flow.as_agent(), critic, ...)`, and `TieredAgentTeam(workers=[AgentRole("research", flow.as_agent(), ...)])` all work via the same explicit-adapter pattern. Workflows nest one inside another via `workflow_node(inner, name="research")`; inner events forward into the outer event stream with `source` / `parent_event_id` set so streaming UIs can render the tree.
 
 Other capabilities:
 

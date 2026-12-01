@@ -36,7 +36,7 @@
 
 ## Additional Capabilities
 
-- **Speculative decoding** - draft/verify with a draft model (`tests/examples/speculative_example.py`)
+- **Speculative decoding** - *(deprecated)* draft/verify with a draft model (`tests/examples/speculative_example.py`)
 
 - **RAG** - Local embeddings, pluggable vector stores, hybrid search, reranking
 

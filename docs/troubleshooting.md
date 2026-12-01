@@ -117,8 +117,10 @@ ls thirdparty/llama.cpp/include/
 4. **Reduce context size:**
 
    ```python
-   config = GenerationConfig(n_ctx=2048)  # Smaller context = less memory
+   config = GenerationConfig(max_tokens=256)  # n_ctx=None sizes the context to prompt + max_tokens
    ```
+
+   The default `n_ctx=None` already sizes the context to the prompt plus `max_tokens`. A fixed `n_ctx` lowers memory only when it is below that sum.
 
 ### Model Loads but Generation is Slow
 
@@ -314,7 +316,7 @@ response = chat(messages, model_path="model.gguf")
 
 **Symptoms:** `ImportError` or `DLL load failed` when importing cyllama on Windows with a CUDA build.
 
-**Cause:** CUDA toolkit DLLs (e.g. `cublas64_13.dll`) are not on the DLL search path.
+**Cause:** CUDA toolkit DLLs (e.g. `cublas64_12.dll`) are not on the DLL search path.
 
 Cyllama automatically discovers CUDA DLL paths when built with `GGML_CUDA=1`, but the discovery may fail if:
 
@@ -492,7 +494,7 @@ async def parallel_generation():
 
 ### "RuntimeError: ... is currently being used by another thread" or "... is in use by a native call"
 
-**Cause:** Two threads used one `LLM`, `LlamaContext`, `LlamaSampler`, `MtmdContext` or `WhisperContext` at once. A `close()`, or a KV-cache, logits or state call, during a running decode raises the same way. The guard raises; it does not wait.
+**Cause:** Two threads used one `LLM`, `LlamaContext`, `LlamaSampler`, `MtmdContext` or `WhisperContext` at once. A KV-cache, logits or state call during a running decode raises the same way. So does `close()` on the low-level classes; `LLM.close()` is unguarded. The guard raises; it does not wait.
 
 **Solution:** create one instance per thread, or serialize calls with `AsyncLLM` or your own lock. Close an object only after its last call returns. See [Threading](threading.md).
 
@@ -505,27 +507,15 @@ async def parallel_generation():
 **Solution:**
 
 ```python
-import numpy as np
+from cyllama.whisper import load_wav_file, resample_audio
 
-def prepare_audio(samples, sample_rate):
-    """Convert audio to Whisper-compatible format."""
-    # Resample to 16kHz if needed
-    if sample_rate != 16000:
-        # Use scipy or librosa for resampling
-        from scipy import signal
-        samples = signal.resample(samples, int(len(samples) * 16000 / sample_rate))
-
-    # Convert to mono if stereo
-    if len(samples.shape) > 1:
-        samples = samples.mean(axis=1)
-
-    # Convert to float32 in [-1, 1]
-    samples = samples.astype(np.float32)
-    if samples.max() > 1.0 or samples.min() < -1.0:
-        samples = samples / max(abs(samples.max()), abs(samples.min()))
-
-    return samples
+# load_wav_file reads 8/16/24/32-bit PCM WAV, averages channels and scales to [-1, 1]
+samples, rate = load_wav_file("audio.wav")
+if rate != 16000:
+    samples = resample_audio(samples, rate)
 ```
+
+Convert other formats to WAV first, for example `ffmpeg -i in.mp3 -ar 16000 -ac 1 audio.wav`.
 
 ## Stable Diffusion Issues
 

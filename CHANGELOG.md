@@ -1,6 +1,6 @@
 # CHANGELOG
 
-All notable project-wide changes will be documented in this file. Note that each subproject has its own CHANGELOG.
+All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Commons Changelog](https://common-changelog.org). This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
@@ -20,7 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ---
 
-## [1.0.0rc1]
+## [1.0.0]
 
 ### Added
 
@@ -44,7 +44,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 - **The shared sampler chain follows llama.cpp's `common_sampler_init`.** `LLM`, `Chat`, batching and both servers ran min-p before top-k and top-p, with `min_keep=1`. Top-n-sigma replaced the truncation links, and mirostat kept the penalty links. The order is now top-n-sigma, top-k, top-p, min-p, temp, with `min_keep=0`, and mirostat chains hold only temp and mirostat. Sampled output changes for the same seed.
 
-- **Server sampling defaults follow llama-server, and requests accept `top_k`.** Both servers default to top_k 40 and top_p 0.95; they used top_k 0 and top_p 1.0. `top_k` in the request body must be an integer >= 0 (0 disables it); anything else is 400. This reverses the OpenAI `top_p` default chosen in 1.0.0a1.
+- **Server sampling defaults follow llama-server, and requests accept `top_k`.** Both servers default to top_k 40 and top_p 0.95; they used top_k 0 and top_p 1.0. `top_k` in the request body must be an integer >= 0 (0 disables it); anything else is 400.
 
 - **`python -m cyllama.llama.cli` samples with its flags.** The chain was a lone greedy link, so `--temp`, `--top-k`, `--top-p`, `--min-p`, `--typical`, the penalty flags, `--mirostat*`, `--logit-bias` and `--seed` were parsed and ignored. The chain follows llama-cli's order and is greedy only at `--temp 0`. `--repeat-penalty` defaults to 1.0, as upstream, instead of 1.1, and `--logit-bias` is repeatable.
 
@@ -78,6 +78,62 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
   `MemoryEstimate.layers` is now the `n_gpu_layers` value llama.cpp expects. It counts the output layer, which is offloaded first, so full offload is `n_layer + 1`. `vram` is the estimated usage, not the budget, and a multi-GPU split is proportional to each GPU's free memory. `batch_size` now means `n_batch` (default 2048), with new `n_ubatch` and `flash_attn` arguments. `flash_attn` defaults to `None` (auto), sized as flash attention on, since llama.cpp's auto enables it on CPU and CUDA. `ctx_size` is no longer clamped to the training context, since llama.cpp does not clamp it.
 
+- **CI publishes to PyPI by trusted publishing, behind an off switch.** Both `publish_to_pypi` jobs referenced a `PYPI_API_TOKEN` secret that was never set, so CI publishing could not have worked. They now use OIDC trusted publishing and run only when the repository variable `PYPI_TRUSTED_PUBLISHING` is `true`. The GPU workflow publishes one job per distribution, since PyPI documents the minted token as project-scoped. Setup steps are in `docs/dev/pypi-deployment.md`.
+
+- **ACP fixes from a first run in Zed.**
+
+  - A failed tool call no longer ends the turn. ACP stopped on any agent error, including parse errors the ReAct agent recovers from, and showed the error as the reply. `ConstrainedAgent`'s recoverable tool error is now tagged like ReAct's so the same rule applies.
+
+  - ReAct steps under ACP get 2048 tokens instead of 512. A `write_file` holding a whole file was cut off mid-call; the parse error now tells the model its output may have been cut off.
+
+  - ReAct takes the last `Answer:` block. Qwen3 answered, kept reasoning, then answered again, and all of it became the reply.
+
+  - `agentInfo.version` reports the package version instead of a stale "0.2.0".
+
+  - New `edit_file(path, old_text, new_text)` tool replaces one exact occurrence of `old_text`, and `write_file` now refuses existing files. In Zed, Qwen3-4B rewrote whole files through `write_file` to change a few lines and dropped the rest; an edit sends only the changed text. A call that cannot apply fails before the permission prompt.
+
+  - `cyllama agent acp --inner-agent constrained` selects `ConstrainedAgent`, whose grammar-constrained tool calls always parse. `ACPAgent` supported it; the CLI did not expose it.
+
+  - `ConstrainedAgent` with no tools failed every turn. The grammar's empty `tool_name` enum allowed `"tool_name":  ,`, which is not JSON. With no tools the schema now allows only an answer. ACP hits this when a client advertises no fs or terminal capability.
+
+  - An action that failed to parse gets a tool-call title from its text. The title was `null`, Zed dropped the call, and then showed "Tool call not found" for its result.
+
+- **Server `top_p` is applied, and `finish_reason` reports `"length"`.** Both servers parsed `top_p` but always sampled with 1.0, and always returned `finish_reason: "stop"`, so a client could not tell a truncated answer from a finished one.
+
+- **Server scope is documented, and unsupported features get 400.** `docs/server_usage_examples.md` lists the OpenAI fields the built-in servers support, and points to `LlamaServer` (upstream `llama-server`) for tools, JSON mode and logprobs. Building those into the built-in servers would duplicate an API upstream already maintains. A request with non-empty `tools`/`functions`, a non-text `response_format`, `n` > 1 or `logprobs: true` now gets 400; before, the field was ignored and the client got plain text it could not tell from a real answer. Empty or default values still pass, since some clients send them on every request.
+
+- **`check_vendor` checks whisper.cpp's ggml headers against llama.cpp.** Since whisper builds against llama.cpp's ggml, its committed `ggml*.h` are llama.cpp's copies; the check still compared them with whisper's bundled ggml and failed on every push.
+
+- **`VectorStoreProtocol` declares `delete` and the shared semantics.** Every store implemented `delete(ids)`; the protocol left it out. Its docstring now states the rules the conformance suite checks:
+
+  - Scores are higher-is-better and a threshold is a minimum.
+
+  - IDs are not reused after a delete.
+
+  - A closed store raises `VectorStoreError`, now a `RuntimeError` subclass, which Chroma and Qdrant raise in place of a bare `RuntimeError`.
+
+- **`Embedder.embed_batch` packs several texts per decode.** Up to 16 texts, one sequence each, share a batch of up to `min(n_ctx, n_batch)` tokens; each text was its own decode. 200 short texts embed 2.1x faster (bge-small, CPU). The context uses a unified KV cache so packed texts share `n_ctx`. Packed vectors match single ones to cosine 0.9999; rounding differs with batch shape. `embed_documents` uses it too.
+
+- **Model loading, context creation and multimodal calls release the GIL.** `LlamaModel` loading, `LlamaContext` creation, and `MtmdContext` init, `tokenize`, `encode_chunk` and `eval_chunks` held it, so every other Python thread stopped for the duration.
+
+- **Chat templates compile once.** Both renderers built a sandbox and compiled the template on every `chat()`; one cached compile per template text now serves `LLM.chat` and `apply_chat_template`. `LLM` takes its token counts from the generation instead of tokenizing the prompt and output again.
+
+- **`SDImage.save_bmp` writes through stb_image_write**, in C; the Python writer made one `write()` per pixel. `cyllama transcribe` decodes WAV into a typed array instead of a list of Python floats, about 32 bytes per sample.
+
+- **`LLM` reuses the cached prompt prefix.** A call keeps the KV entries for the longest prefix its prompt shares with the previous prompt and output, and decodes only the rest. A multi-turn chat or a ReAct step re-decoded its whole history every call. Recurrent models, which cannot trim the cache, still clear it. Prompt decode and the sample loop live in `cyllama.llama.generation`, shared by `LLM`, `ServerSlot`, grammar generation and the CLI.
+
+- **`Embedder` pools in C.** It copied every token's output row into a Python list and mean-pooled it in a double loop; pooling a 502-token text took 11.6 ms of a ~62 ms embed (bge-small, CPU), and now takes 0.04 ms, with identical results. The public logits and embedding getters still return lists: the generation loop never reads logits, so a memoryview return type would change the API for little gain.
+
+- **CUDA wheels target `75-real;80-virtual` instead of `75`.** Ampere and newer GPUs JIT-compiled `compute_75` PTX, which compiles out ggml's Ampere+ kernels. Prompt processing with flash attention at 4096 context is 12-25% faster on an RTX 4060; Turing keeps native SASS. Wheels shrink by about 2.5 MB (Linux 113.1 to 110.6 MB). Benchmarks and rejected options: [docs/dev/cuda-wheel.md](docs/dev/cuda-wheel.md).
+
+### Removed
+
+- **`cyllama sd` flags that did nothing.** `--skip-layer-start`, `--skip-layer-end`, `--guidance` and `--img-cfg-scale` were parsed and never used; `SDContext.generate()` has no such parameters.
+
+- **`AsyncBridge`** (`cyllama.agents.jsonrpc`). Nothing used it once ACP sends updates synchronously.
+
+- **`LlamaBatch` embedding mode.** `embd` now defaults to 0, and any other value raises `ValueError`. The mode had no token array and no way to fill its embedding array; use `LlamaBatchExt.add_embd`.
+
 ### Fixed
 
 - **Process aborts now raise.** llama.cpp, whisper.cpp or stable-diffusion.cpp asserted, and the interpreter exited, in these cases:
@@ -104,7 +160,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 - **`cyllama.llama.cli -i` reads input after every reply and answers `-p` first.** The loop stopped reading input after the first turn and spun at full CPU.
 
-- **`cyllama transcribe` accepts the flags 1.0.0a1 said it applied**: `--prompt`, `--suppress-regex`, `-nf`, `-sow`, `-nth`, `-ac`, `-tdrz`, `-sns`, `-debug`, and the upstream spellings `-of`/`--output-file` and `--output-words`. argparse rejected all of them. `-ml` takes effect with `-nt`. Token and segment text decode with replacement characters; a token holding part of a UTF-8 character raised `UnicodeDecodeError` and broke `-ojf` on non-ASCII speech.
+- **`cyllama transcribe` accepts more whisper-cli flags**: `--prompt`, `--suppress-regex`, `-nf`, `-sow`, `-nth`, `-ac`, `-tdrz`, `-sns`, `-debug`, and the upstream spellings `-of`/`--output-file` and `--output-words`. argparse rejected all of them. `-ml` takes effect with `-nt`. Token and segment text decode with replacement characters; a token holding part of a UTF-8 character raised `UnicodeDecodeError` and broke `-ojf` on non-ASCII speech.
 
 - **`cyllama sd`: `inpaint` applies `--slg-scale` and `video` applies `--flow-shift`.** Both were parsed and dropped; `SDContext.generate_video` takes `flow_shift`. The inpaint mask loads as one channel, as in sd-cli. Generation re-reads the context pointer after taking the busy lock, so a concurrent `close()` cannot free it mid-call.
 
@@ -146,19 +202,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
   - An assistant message with `content: null` (tool calls) is accepted; it was a 400.
 
-  - `EmbeddedServer` no longer caps a request without `max_tokens` at 100 tokens.
-
   - `LlamaServer.wait_for_ready` brackets IPv6 hosts and polls loopback for `0.0.0.0` and `::`; it built `http://:::8080`.
 
 - **`GGML_<BACKEND>=ON` builds that backend.** `CMakeLists.txt` honoured only `1` and `0`, while `manage.py` also accepts `ON`/`TRUE`/`YES`. So `GGML_CUDA=ON make build` built CUDA dependencies and a CPU-only extension. Both now parse the same values; an unknown value warns.
 
-- **A cancelled `LLM` run reports `finish_reason="cancelled"`.** It reported `"stop"`, the same as a natural end. `ConstrainedAgent` now fills `AgentMetrics.tokens_generated`; it stayed 0.
+- **A cancelled `LLM` run reports `finish_reason="cancelled"`.** It reported `"stop"`, the same as a natural end.
 
 - **`--stats` prints prompt and generation timings.** `GenerationStats.prompt_time` and `generation_time` were never set. `BatchGenerator` reports `finish_reason="length"` when `max_tokens` cuts a sequence off.
 
 - **Agents.** ReActAgent cut a multi-line `tool({...})` action at its first newline. `AgentMetrics.tokens_generated` was always 0. `verdict_accepts` accepted "doesn't ACCEPT" and similar negations, and a curly apostrophe split DON'T. `Workflow.dry_run` listed routing targets as roots, and `to_mermaid` drew `???` for a router without `edge_map`. A sync node that timed out kept running on the shared LLM after `run()` returned, so the next run overlapped it; the next run now raises `RuntimeError` naming the node until its thread finishes.
 
-- **ACP.** File tools refused nothing: an absolute path, `..` or a symlink reached files outside the session cwd. Paths are now resolved and confined; a refused write is never offered to the user. A `session/cancel` sent while its prompt was still queued was dropped. `ConstrainedAgent` tool errors lacked the `Error` prefix, so ACP reported failed calls as `completed`. A cancel during a tool call left the call `in_progress` on the client; it now gets a final `failed` update, since ACP has no cancelled status.
+- **ACP.** A `session/cancel` sent while its prompt was still queued was dropped. `ConstrainedAgent` tool errors lacked the `Error` prefix, so ACP reported failed calls as `completed`. A cancel during a tool call left the call `in_progress` on the client; it now gets a final `failed` update, since ACP has no cancelled status.
 
 - **MCP.**
 
@@ -183,34 +237,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 - **`ggml_time_us()` returns the full 64-bit count.** The binding declared an `int` return, so the microseconds-since-boot value wrapped every 2^31 us (about 36 min of uptime). Once the value went negative, `python -m cyllama.llama.cli` dropped its `decoded N tokens` line. Any interval that crossed a wrap came out negative.
 
 - **A failed agent inside `agent_node` fails the workflow.** It stored `""` and the workflow reported success.
-
-## [1.0.0a1]
-
-### Security
-
-- **Servers without an API key refuse foreign `Host` headers.** A web page could reach `127.0.0.1:8080` through DNS rebinding and read the model's responses. Without a key, both servers answer 403 unless `Host` is loopback or the bind address; a server bound to all interfaces accepts any host, and its protection is the key.
-
-- **MCP stdio servers get a minimal environment.** They inherited all of `os.environ`, API keys and tokens included. They now get `PATH`, `HOME` and a few locale and temp variables, plus `McpServerConfig.env`; `inherit_env=True` restores the old behaviour. MCP over HTTP refuses redirects, which urllib followed with the configured headers (`Authorization` included) to any host, accepts only http(s) URLs, and caps a response at 16 MB.
-
-- **Model downloads are confined and verified.** A file name from a remote manifest may no longer leave `~/.cache/llama.cpp` (an absolute or `../` name could write anywhere), repository names and tags are restricted to safe characters, and `LLAMA_CACHE_MODEL_ENDPOINT` must be http(s). `Authorization` is dropped when a redirect changes host, as Hugging Face `resolve/` URLs do. Resuming sends `If-Range`, so a file changed upstream is downloaded whole instead of appended to the old partial file. A Docker blob is checked against its manifest digest.
-
-- **SQL injection in `SqliteVectorStore.quantize(max_memory=...)`.** The value was spliced into the SQL text; it is now validated and passed as a bound parameter. Extension loading is turned off again after the sqlite-vector extension loads, so SQL cannot call `load_extension()` on another library. `PgVectorStore.create_index` validates option names, which were spliced raw.
-
-- **`quarto_render` confines existing inputs.** Render-existing mode, which runs a document's code cells, accepted any `.qmd` or `.ipynb` on disk; it now requires the input inside the quarto output directory, like the create-and-render path.
-
-- **`manage.py clean`, `bump` and `info --snapshot` refuse to run outside the repository.** Project paths follow the working directory, so `clean --reset` from another directory deleted that directory's `.venv`, `build/` and `dist/`.
-
-- **Release builds pin their tools.** `pyproject.toml` pins scikit-build-core, Cython (3.3.1) and cython-cmake; wheel repair pins auditwheel, delocate, delvewheel and wheel (`manage.py` `REPAIR_TOOLS`, and the GPU workflows); the GPU workflows pin cmake and ninja. The Windows Vulkan SDK, whose loader DLL ships in the wheel, is pinned to 1.4.363.1 and checked against its sha256 instead of fetching "latest". `test-store-adapters.yml` passes dispatch inputs through `env` instead of interpolating them into the script.
-
-- **Hardened builds.** Linux extensions build with `-fstack-protector-strong`, `_FORTIFY_SOURCE=2` and full RELRO. Static macOS wheels no longer carry absolute build-tree run paths: the 1.0.0a0 CPU wheels had three `/Users/runner/work/...` entries in `LC_RPATH`. On Windows, loading the backends removes the current directory from the DLL search order, which came before `PATH`, where the CUDA runtime is found.
-
-- **ACP `write_file` and `run_command` ask the editor first.** Both now send `session/request_permission` and do nothing unless the user allows it; a timeout or cancel denies. `_request_permission` existed but had no callers, so text injected into a file the model read could run a shell command. `read_file` stays ungated: its result reaches only the model. The request now follows the ACP schema (`optionId`/`name` options, a `toolCallId`, `rawInput`); it sent `id`/`label` and no `toolCallId`, so a strict client would reject it and every gated call would be denied. Any outcome other than `selected` denies.
-
-- **Release builds verify upstream commits.** `scripts/versions.toml` gains a `[commits]` table, and `manage.py` deletes the checkout and fails when a pinned tag resolves to any other commit, in builds and in `check-vendor`. Before, a force-moved upstream tag compiled into every wheel unnoticed.
-
-- **PyPI publish jobs require a tag build.** The GPU job also requires dynamic linking and no failed smoke test, as the GitHub release job does. A dispatch with `link_mode=static` could upload static wheels under the dynamic wheels' filenames, and PyPI files cannot be replaced. `gh-action-pypi-publish` is pinned to the v1.14.3 commit, not the `release/v1` branch.
-
-### Fixed
 
 - **Release tooling agrees on one version and one macOS target.**
 
@@ -324,13 +350,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
   - It used one thread by default (`threading.active_count()`); it now uses the physical cores.
 
-  - Beam size, best-of, `--max-len`, `--max-context`, thresholds, `--prompt`, `--suppress-regex`, `--detect-language` and `--no-fallback` were parsed and dropped. They now reach whisper; beam search is used when `--beam-size` exceeds 1, as upstream whisper-cli does, which makes the default slower.
+  - Beam size, best-of, `--max-len`, `--max-context`, thresholds and `--detect-language` were parsed and dropped. They now reach whisper; beam search is used when `--beam-size` exceeds 1, as upstream whisper-cli does, which makes the default slower.
 
   - `-o` names the outputs, and two inputs with the same file stem are refused instead of overwriting each other.
 
   - The model loads once for all inputs.
 
-  - `--processors`, `--offset-n`, `--output-words` and `--print-colors` print a warning that they are unsupported.
+  - `--offset-n`, `--output-words` and `--print-colors` print a warning that they are unsupported.
 
 - **`cyllama sd` applies its flags.** `video` passes `--init-img`, `--end-img`, `--eta` and `--moe-boundary`; it loaded the images and dropped them. `img2img`, `inpaint` and `controlnet` default to the input image's size; a default `--width` of 512 made that unreachable.
 
@@ -386,63 +412,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 - **`cyllama transcribe` downmixes multichannel WAV.** Interleaved stereo samples were passed as mono at twice the length.
 
-### Removed
+### Security
 
-- **`cyllama sd` flags that did nothing.** `--skip-layer-start`, `--skip-layer-end`, `--guidance` and `--img-cfg-scale` were parsed and never used; `SDContext.generate()` has no such parameters.
+- **Servers without an API key refuse foreign `Host` headers.** A web page could reach `127.0.0.1:8080` through DNS rebinding and read the model's responses. Without a key, both servers answer 403 unless `Host` is loopback or the bind address; a server bound to all interfaces accepts any host, and its protection is the key.
 
-- **`AsyncBridge`** (`cyllama.agents.jsonrpc`). Nothing used it once ACP sends updates synchronously.
+- **MCP stdio servers get a minimal environment.** They inherited all of `os.environ`, API keys and tokens included. They now get `PATH`, `HOME` and a few locale and temp variables, plus `McpServerConfig.env`; `inherit_env=True` restores the old behaviour. MCP over HTTP refuses redirects, which urllib followed with the configured headers (`Authorization` included) to any host, accepts only http(s) URLs, and caps a response at 16 MB.
 
-- **`LlamaBatch` embedding mode.** `embd` now defaults to 0, and any other value raises `ValueError`. The mode had no token array and no way to fill its embedding array; use `LlamaBatchExt.add_embd`.
+- **Model downloads are confined and verified.** A file name from a remote manifest may no longer leave `~/.cache/llama.cpp` (an absolute or `../` name could write anywhere), repository names and tags are restricted to safe characters, and `LLAMA_CACHE_MODEL_ENDPOINT` must be http(s). `Authorization` is dropped when a redirect changes host, as Hugging Face `resolve/` URLs do. Resuming sends `If-Range`, so a file changed upstream is downloaded whole instead of appended to the old partial file. A Docker blob is checked against its manifest digest.
 
-### Changed
+- **SQL injection in `SqliteVectorStore.quantize(max_memory=...)`.** The value was spliced into the SQL text; it is now validated and passed as a bound parameter. Extension loading is turned off again after the sqlite-vector extension loads, so SQL cannot call `load_extension()` on another library. `PgVectorStore.create_index` validates option names, which were spliced raw.
 
-- **CI publishes to PyPI by trusted publishing, behind an off switch.** Both `publish_to_pypi` jobs referenced a `PYPI_API_TOKEN` secret that was never set, so CI publishing could not have worked. They now use OIDC trusted publishing and run only when the repository variable `PYPI_TRUSTED_PUBLISHING` is `true`. The GPU workflow publishes one job per distribution, since PyPI documents the minted token as project-scoped. Setup steps are in `docs/dev/pypi-deployment.md`.
+- **`quarto_render` confines existing inputs.** Render-existing mode, which runs a document's code cells, accepted any `.qmd` or `.ipynb` on disk; it now requires the input inside the quarto output directory, like the create-and-render path.
 
-- **ACP fixes from a first run in Zed.**
+- **`manage.py clean`, `bump` and `info --snapshot` refuse to run outside the repository.** Project paths follow the working directory, so `clean --reset` from another directory deleted that directory's `.venv`, `build/` and `dist/`.
 
-  - A failed tool call no longer ends the turn. ACP stopped on any agent error, including parse errors the ReAct agent recovers from, and showed the error as the reply. `ConstrainedAgent`'s recoverable tool error is now tagged like ReAct's so the same rule applies.
+- **Release builds pin their tools.** `pyproject.toml` pins scikit-build-core, Cython (3.3.1) and cython-cmake; wheel repair pins auditwheel, delocate, delvewheel and wheel (`manage.py` `REPAIR_TOOLS`, and the GPU workflows); the GPU workflows pin cmake and ninja. The Windows Vulkan SDK, whose loader DLL ships in the wheel, is pinned to 1.4.363.1 and checked against its sha256 instead of fetching "latest". `test-store-adapters.yml` passes dispatch inputs through `env` instead of interpolating them into the script.
 
-  - ReAct steps under ACP get 2048 tokens instead of 512. A `write_file` holding a whole file was cut off mid-call; the parse error now tells the model its output may have been cut off.
+- **Hardened builds.** Linux extensions build with `-fstack-protector-strong`, `_FORTIFY_SOURCE=2` and full RELRO. Static macOS wheels no longer carry absolute build-tree run paths: the 1.0.0a0 CPU wheels had three `/Users/runner/work/...` entries in `LC_RPATH`. On Windows, loading the backends removes the current directory from the DLL search order, which came before `PATH`, where the CUDA runtime is found.
 
-  - ReAct takes the last `Answer:` block. Qwen3 answered, kept reasoning, then answered again, and all of it became the reply.
+- **ACP `write_file` and `run_command` ask the editor first.** Both now send `session/request_permission` and do nothing unless the user allows it; a timeout or cancel denies. `_request_permission` existed but had no callers, so text injected into a file the model read could run a shell command. `read_file` stays ungated: its result reaches only the model. The request now follows the ACP schema (`optionId`/`name` options, a `toolCallId`, `rawInput`); it sent `id`/`label` and no `toolCallId`, so a strict client would reject it and every gated call would be denied. Any outcome other than `selected` denies.
 
-  - `agentInfo.version` reports the package version instead of a stale "0.2.0".
+- **Release builds verify upstream commits.** `scripts/versions.toml` gains a `[commits]` table, and `manage.py` deletes the checkout and fails when a pinned tag resolves to any other commit, in builds and in `check-vendor`. Before, a force-moved upstream tag compiled into every wheel unnoticed.
 
-  - New `edit_file(path, old_text, new_text)` tool replaces one exact occurrence of `old_text`, and `write_file` now refuses existing files. In Zed, Qwen3-4B rewrote whole files through `write_file` to change a few lines and dropped the rest; an edit sends only the changed text. A call that cannot apply fails before the permission prompt.
+- **PyPI publish jobs require a tag build.** The GPU job also requires dynamic linking and no failed smoke test, as the GitHub release job does. A dispatch with `link_mode=static` could upload static wheels under the dynamic wheels' filenames, and PyPI files cannot be replaced. `gh-action-pypi-publish` is pinned to the v1.14.3 commit, not the `release/v1` branch.
 
-  - `cyllama agent acp --inner-agent constrained` selects `ConstrainedAgent`, whose grammar-constrained tool calls always parse. `ACPAgent` supported it; the CLI did not expose it.
-
-  - `ConstrainedAgent` with no tools failed every turn. The grammar's empty `tool_name` enum allowed `"tool_name":  ,`, which is not JSON. With no tools the schema now allows only an answer. ACP hits this when a client advertises no fs or terminal capability.
-
-  - An action that failed to parse gets a tool-call title from its text. The title was `null`, Zed dropped the call, and then showed "Tool call not found" for its result.
-
-- **Server `top_p` is applied, and `finish_reason` reports `"length"`.** Both servers parsed `top_p` but always sampled with 1.0, and always returned `finish_reason: "stop"`, so a client could not tell a truncated answer from a finished one. `top_p` now defaults to 1.0 (OpenAI's default) rather than the unused 0.9, so requests that omit it sample as before.
-
-- **Server scope is documented, and unsupported features get 400.** `docs/server_usage_examples.md` lists the OpenAI fields the built-in servers support, and points to `LlamaServer` (upstream `llama-server`) for tools, JSON mode and logprobs. Building those into the built-in servers would duplicate an API upstream already maintains. A request with non-empty `tools`/`functions`, a non-text `response_format`, `n` > 1 or `logprobs: true` now gets 400; before, the field was ignored and the client got plain text it could not tell from a real answer. Empty or default values still pass, since some clients send them on every request.
-
-- **`check_vendor` checks whisper.cpp's ggml headers against llama.cpp.** Since whisper builds against llama.cpp's ggml, its committed `ggml*.h` are llama.cpp's copies; the check still compared them with whisper's bundled ggml and failed on every push.
-
-- **`VectorStoreProtocol` declares `delete` and the shared semantics.** Every store implemented `delete(ids)`; the protocol left it out. Its docstring now states the rules the conformance suite checks:
-
-  - Scores are higher-is-better and a threshold is a minimum.
-
-  - IDs are not reused after a delete.
-
-  - A closed store raises `VectorStoreError`, now a `RuntimeError` subclass, which Chroma and Qdrant raise in place of a bare `RuntimeError`.
-
-- **`Embedder.embed_batch` packs several texts per decode.** Up to 16 texts, one sequence each, share a batch of up to `min(n_ctx, n_batch)` tokens; each text was its own decode. 200 short texts embed 2.1x faster (bge-small, CPU). The context uses a unified KV cache so packed texts share `n_ctx`. Packed vectors match single ones to cosine 0.9999; rounding differs with batch shape. `embed_documents` uses it too.
-
-- **Model loading, context creation and multimodal calls release the GIL.** `LlamaModel` loading, `LlamaContext` creation, and `MtmdContext` init, `tokenize`, `encode_chunk` and `eval_chunks` held it, so every other Python thread stopped for the duration.
-
-- **Chat templates compile once.** Both renderers built a sandbox and compiled the template on every `chat()`; one cached compile per template text now serves `LLM.chat` and `apply_chat_template`. `LLM` takes its token counts from the generation instead of tokenizing the prompt and output again.
-
-- **`SDImage.save_bmp` writes through stb_image_write**, in C; the Python writer made one `write()` per pixel. `cyllama transcribe` decodes WAV into a typed array instead of a list of Python floats, about 32 bytes per sample.
-
-- **`LLM` reuses the cached prompt prefix.** A call keeps the KV entries for the longest prefix its prompt shares with the previous prompt and output, and decodes only the rest. A multi-turn chat or a ReAct step re-decoded its whole history every call. Recurrent models, which cannot trim the cache, still clear it. Prompt decode and the sample loop live in `cyllama.llama.generation`, shared by `LLM`, `ServerSlot`, grammar generation and the CLI.
-
-- **`Embedder` pools in C.** It copied every token's output row into a Python list and mean-pooled it in a double loop; pooling a 502-token text took 11.6 ms of a ~62 ms embed (bge-small, CPU), and now takes 0.04 ms, with identical results. The public logits and embedding getters still return lists: the generation loop never reads logits, so a memoryview return type would change the API for little gain.
-
-- **CUDA wheels target `75-real;80-virtual` instead of `75`.** Ampere and newer GPUs JIT-compiled `compute_75` PTX, which compiles out ggml's Ampere+ kernels. Prompt processing with flash attention at 4096 context is 12-25% faster on an RTX 4060; Turing keeps native SASS. Wheels shrink by about 2.5 MB (Linux 113.1 to 110.6 MB). Benchmarks and rejected options: [docs/dev/cuda-wheel.md](docs/dev/cuda-wheel.md).
+- **ACP file tools are confined to the session cwd.** They refused nothing: an absolute path, `..` or a symlink reached files outside it. Paths are now resolved and confined; a refused write is never offered to the user.
 
 ## [1.0.0a0]
 
