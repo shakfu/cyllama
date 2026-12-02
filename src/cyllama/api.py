@@ -55,6 +55,7 @@ from typing import (
     Any,
     List,
     Callable,
+    MutableMapping,
     Union,
     Tuple,
     cast,
@@ -2050,8 +2051,9 @@ def _compile_chat_template(template_str: str) -> Any:
 
     env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True, extensions=[_jinja2_ext.loopcontrols])
     env.filters["tojson"] = tojson_filter
-    env.globals["raise_exception"] = raise_exception
-    env.globals["strftime_now"] = strftime_now
+    env_globals = cast(MutableMapping[str, Any], env.globals)  # vendored attribute is unannotated
+    env_globals["raise_exception"] = raise_exception
+    env_globals["strftime_now"] = strftime_now
     return env.from_string(template_str)
 
 
@@ -2368,10 +2370,7 @@ class AsyncLLM:
             effective_config = config
 
         async with self._lock:
-            return cast(
-                Response,
-                await asyncio.to_thread(self._llm._generate, prompt, effective_config),
-            )
+            return await asyncio.to_thread(self._llm._generate, prompt, effective_config)
 
     async def generate(self, prompt: str, config: Optional[GenerationConfig] = None, **kwargs: Any) -> Response:
         """
@@ -2454,10 +2453,7 @@ class AsyncLLM:
             Response object with text and statistics
         """
         async with self._lock:
-            return cast(
-                Response,
-                await asyncio.to_thread(self._llm.generate_with_stats, prompt, config),
-            )
+            return await asyncio.to_thread(self._llm.generate_with_stats, prompt, config)
 
     async def chat(
         self,

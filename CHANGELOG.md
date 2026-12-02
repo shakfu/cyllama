@@ -26,6 +26,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 - **`cyllama.whisper` exports `load_wav_file` and `resample_audio`**, the WAV reader and resampler `cyllama transcribe` uses. The README transcription example called an undefined loader.
 
+- **`scripts/sycl_offload_crash_tests.sh`** reproduces the SYCL `--offload-to-cpu` crash with and without `--disable-prefetch`, logging system memory each second. Its results separate the two causes considered in `docs/dev/sycl-offload-crash.md`.
+
 ### Changed
 
 - **ROCm wheels build against ROCm 7.2.4 and add RDNA4.** They built against 6.3.3. The new targets are `gfx1200` and `gfx1201`. ROCm 7 renamed the runtime sonames:

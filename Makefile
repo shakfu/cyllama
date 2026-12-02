@@ -170,7 +170,7 @@ $(LLAMA_SERVER): $(LIBLAMMA) $(wildcard build/llama.cpp/.cyllama-version)
 # =============================================================================
 # Code quality
 # =============================================================================
-.PHONY: lint format typecheck qa
+.PHONY: lint format typecheck ty qa
 
 lint:
 	@uv run ruff check --fix src/ tests/ scripts/
@@ -181,7 +181,10 @@ format:
 typecheck:
 	@uv run mypy src/ scripts/ --follow-imports=skip
 
-qa: lint typecheck format
+ty:
+	@uvx ty@1.0.0 check src/
+
+qa: lint typecheck ty format
 
 # =============================================================================
 # Development tools (via manage.py)

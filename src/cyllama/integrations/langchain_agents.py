@@ -4,38 +4,13 @@ LangChain Agent Integration
 Provides adapters to use cyllama agents with LangChain's agent framework.
 """
 
+import importlib.util
 from typing import Any, Dict, List
 
 from ..agents import ReActAgent, ConstrainedAgent, Tool as CyllaTool
 from ..api import LLM as CyllamaLLMCore
 
-try:
-    from langchain_core.language_models.llms import BaseLLM as LangChainLLM
-    from langchain_core.tools import BaseTool as LangChainTool
-    from langchain_core.tools import StructuredTool
-    from langchain_core.callbacks.manager import CallbackManagerForLLMRun
-    from langchain_core.agents import AgentExecutor, create_react_agent
-    from langchain_core.prompts import PromptTemplate
-
-    LANGCHAIN_AVAILABLE = True
-except ImportError:
-    try:
-        from langchain.llms.base import LLM as LangChainLLM
-        from langchain.tools import BaseTool as LangChainTool, StructuredTool
-        from langchain.callbacks.manager import CallbackManagerForLLMRun
-        from langchain.agents import AgentExecutor, create_react_agent
-        from langchain.prompts import PromptTemplate
-
-        LANGCHAIN_AVAILABLE = True
-    except ImportError:
-        LANGCHAIN_AVAILABLE = False
-        LangChainLLM = object
-        LangChainTool = object
-        StructuredTool = object
-        CallbackManagerForLLMRun = None
-        AgentExecutor = None
-        create_react_agent = None
-        PromptTemplate = None
+LANGCHAIN_AVAILABLE = importlib.util.find_spec("langchain_core") is not None
 
 
 def cyllama_tool_to_langchain(cyllama_tool: CyllaTool) -> Any:
@@ -50,6 +25,7 @@ def cyllama_tool_to_langchain(cyllama_tool: CyllaTool) -> Any:
     """
     if not LANGCHAIN_AVAILABLE:
         raise ImportError("LangChain is not installed")
+    from langchain_core.tools import StructuredTool
 
     # Extract schema information
     schema = cyllama_tool.parameters
@@ -165,6 +141,13 @@ def create_langchain_agent_executor(
     if agent_type != "react":
         raise ValueError(f"Unsupported agent type: {agent_type}")
 
+    # LangChain 1.x moved AgentExecutor and create_react_agent to langchain-classic.
+    try:
+        from langchain_classic.agents import AgentExecutor, create_react_agent
+    except ImportError as e:
+        raise ImportError("create_langchain_agent_executor needs: pip install langchain-classic") from e
+    from langchain_core.prompts import PromptTemplate
+
     # Import LangChain wrapper
     from .langchain import CyllamaLLM
 
@@ -173,10 +156,6 @@ def create_langchain_agent_executor(
 
     # Create LangChain LLM wrapper
     lc_llm = CyllamaLLM(model_path=llm.model_path)
-
-    # Create ReAct agent
-    if create_react_agent is None or PromptTemplate is None or AgentExecutor is None:
-        raise ImportError("LangChain agent components not available")
 
     # Default ReAct prompt
     prompt = PromptTemplate.from_template(

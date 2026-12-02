@@ -2,6 +2,11 @@
 Tests for agent framework integrations.
 """
 
+import importlib.util
+import types
+
+import pytest
+
 from cyllama.agents import tool
 
 # Check if LangChain is available
@@ -126,41 +131,43 @@ def test_langchain_available():
     assert isinstance(LANGCHAIN_AVAILABLE, bool)
 
 
-# NOTE: These tests require LangChain to be installed
-# They are commented out to avoid test failures when LangChain is not available
-# Uncomment and run manually if you have LangChain installed
+needs_langchain = pytest.mark.skipif(not LANGCHAIN_INSTALLED, reason="LangChain not installed")
 
-# @pytest.mark.skipif(not LANGCHAIN_INSTALLED, reason="LangChain not installed")
-# def test_cyllama_tool_to_langchain():
-#     """Test converting cyllama tool to LangChain tool."""
-#     from cyllama.integrations.langchain_agents import cyllama_tool_to_langchain
-#
-#     @tool
-#     def calculator(expression: str) -> float:
-#         """Calculate a math expression"""
-#         return eval(expression, {"__builtins__": {}}, {})
-#
-#     lc_tool = cyllama_tool_to_langchain(calculator)
-#
-#     assert lc_tool.name == "calculator"
-#     assert lc_tool.description == "Calculate a math expression"
-#
-#
-# @pytest.mark.skipif(not LANGCHAIN_INSTALLED, reason="LangChain not installed")
-# def test_cyllama_tool_to_langchain_execution():
-#     """Test that converted tool executes correctly."""
-#     from cyllama.integrations.langchain_agents import cyllama_tool_to_langchain
-#
-#     @tool
-#     def add(a: int, b: int) -> int:
-#         """Add two numbers"""
-#         return a + b
-#
-#     lc_tool = cyllama_tool_to_langchain(add)
-#
-#     # Execute tool
-#     result = lc_tool.func(a=5, b=3)
-#     assert result == 8
+
+@needs_langchain
+def test_langchain_detected_when_installed():
+    """langchain_core alone enables the integration (it imported names LangChain 1.x moved)."""
+    from cyllama.integrations.langchain_agents import LANGCHAIN_AVAILABLE
+
+    assert LANGCHAIN_AVAILABLE is True
+
+
+@needs_langchain
+def test_cyllama_tool_to_langchain():
+    """Test converting cyllama tool to LangChain tool."""
+    from cyllama.integrations.langchain_agents import cyllama_tool_to_langchain
+
+    @tool
+    def add(a: int, b: int) -> int:
+        """Add two numbers"""
+        return a + b
+
+    lc_tool = cyllama_tool_to_langchain(add)
+
+    assert lc_tool.name == "add"
+    assert lc_tool.description == "Add two numbers"
+    assert lc_tool.invoke({"a": 5, "b": 3}) == 8
+
+
+@needs_langchain
+def test_agent_executor_names_missing_langchain_classic():
+    if importlib.util.find_spec("langchain_classic") is not None:
+        pytest.skip("langchain-classic is installed")
+    from cyllama.integrations.langchain_agents import create_langchain_agent_executor
+
+    llm = types.SimpleNamespace(model_path="dummy.gguf")
+    with pytest.raises(ImportError, match="langchain-classic"):
+        create_langchain_agent_executor(llm, [])
 
 
 def test_integration_exports():

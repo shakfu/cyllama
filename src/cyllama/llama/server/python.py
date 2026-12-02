@@ -966,7 +966,8 @@ class PythonServer:
                 }
                 if server_instance.decision is not None:
                     # clients detect decision models this way, as with llama-server
-                    models_data["data"][0]["architecture"] = {"output_modalities": ["decisions"]}
+                    entry: Dict[str, Any] = models_data["data"][0]
+                    entry["architecture"] = {"output_modalities": ["decisions"]}
                 self._send_json_response(models_data)
 
             def _handle_chat_completions(self, data: Dict[str, Any]) -> None:

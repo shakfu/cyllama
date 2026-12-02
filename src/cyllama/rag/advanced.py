@@ -441,6 +441,7 @@ class Reranker(RerankerProtocol):
         from ..llama.llama_cpp import LLAMA_TOKEN_NULL
 
         vocab = self._vocab
+        assert vocab is not None  # callers run _ensure_model() first
 
         if self._rerank_template:
             prompt = self._rerank_template.replace("{query}", query).replace("{document}", document)
@@ -492,10 +493,12 @@ class Reranker(RerankerProtocol):
 
         # A pooled context accumulates per-sequence state, so clear the
         # previous pair before decoding the next one.
-        self._ctx.memory_seq_rm(0, -1, -1)
-        self._ctx.decode(batch)
+        ctx = self._ctx
+        assert ctx is not None  # _ensure_model() above
+        ctx.memory_seq_rm(0, -1, -1)
+        ctx.decode(batch)
 
-        scores = self._ctx.get_embeddings_seq(0)
+        scores = ctx.get_embeddings_seq(0)
         if not scores:
             return 0.0
         return float(scores[0])

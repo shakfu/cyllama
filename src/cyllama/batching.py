@@ -261,11 +261,13 @@ class BatchGenerator:
 
         config = config or GenerationConfig()
         start_time = time.time()
+        ctx, vocab = self.ctx, self.vocab
+        assert ctx is not None and vocab is not None  # _check_closed() above
 
         # Tokenize all prompts
         tokenized_prompts = []
         for prompt in prompts:
-            tokens = self.vocab.tokenize(prompt, add_special=config.add_bos, parse_special=config.parse_special)
+            tokens = vocab.tokenize(prompt, add_special=config.add_bos, parse_special=config.parse_special)
             tokenized_prompts.append(tokens)
 
         if self.verbose:
@@ -274,10 +276,10 @@ class BatchGenerator:
                 print(f"  Prompt {i}: {len(tokens)} tokens")
 
         # One chain per sequence: penalty, DRY and mirostat state is per-sequence history.
-        samplers = [build_sampler(self.vocab, config, self.n_ctx) for _ in prompts]
+        samplers = [build_sampler(vocab, config, self.n_ctx) for _ in prompts]
 
         # Each call starts from an empty memory; positions restart at 0 for every seq_id.
-        self.ctx.kv_cache_clear()
+        ctx.kv_cache_clear()
 
         # Process prompts in batch (use pooling if enabled)
         if self.use_pooling:
@@ -294,9 +296,9 @@ class BatchGenerator:
             # Decode the batch and sample every sequence that requested an output in it.
             if batch.n_tokens == 0:
                 return
-            self.ctx.decode(batch)
+            ctx.decode(batch)
             for seq_id, idx in out_idx.items():
-                next_token[seq_id] = samplers[seq_id].sample(self.ctx, idx)
+                next_token[seq_id] = samplers[seq_id].sample(ctx, idx)
             out_idx.clear()
             batch.clear()
 
@@ -319,10 +321,10 @@ class BatchGenerator:
             for step in range(config.max_tokens):
                 for seq_id in list(active_sequences):
                     new_token = next_token[seq_id]
-                    if self.vocab.is_eog(new_token):
+                    if vocab.is_eog(new_token):
                         active_sequences.remove(seq_id)
                         continue
-                    responses[seq_id] += self.vocab.token_to_bytes(new_token, special=True)
+                    responses[seq_id] += vocab.token_to_bytes(new_token, special=True)
                     n_generated[seq_id] += 1
                     if step + 1 < config.max_tokens:
                         add(new_token, seq_positions[seq_id], seq_id, True)

@@ -19,9 +19,14 @@ from __future__ import annotations
 import asyncio
 import signal
 import threading
-from typing import Any, AsyncGenerator, Callable, Iterable, Optional, Tuple, TypeVar
+from types import FrameType
+from typing import Any, AsyncGenerator, Callable, Iterable, Optional, Tuple, TypeVar, Union
 
 T = TypeVar("T")
+
+
+# What signal.signal() returns; None when the handler was not installed from Python.
+_Handler = Union[Callable[[int, Optional[FrameType]], Any], int, signal.Handlers, None]
 
 
 class SigintHandle:
@@ -37,7 +42,7 @@ class SigintHandle:
 
     __slots__ = ("_previous", "_restored")
 
-    def __init__(self, previous: object) -> None:
+    def __init__(self, previous: _Handler) -> None:
         self._previous = previous
         self._restored = False
 
@@ -45,7 +50,7 @@ class SigintHandle:
         if self._restored:
             return
         try:
-            signal.signal(signal.SIGINT, self._previous)  # type: ignore[arg-type]
+            signal.signal(signal.SIGINT, self._previous)
         except (ValueError, TypeError):
             # Off-main-thread or unrestorable handler; best-effort.
             pass

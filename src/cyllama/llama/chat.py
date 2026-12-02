@@ -10,7 +10,7 @@ import os
 import sys
 import time
 import argparse
-from typing import Any, Callable, Dict, List, Optional, Tuple, cast
+from typing import Any, Callable, Dict, List, MutableMapping, Optional, Tuple, cast
 
 from ..defaults import (
     DEFAULT_MAX_TOKENS,
@@ -257,8 +257,9 @@ class Chat:
             extensions=[_jinja2_ext.loopcontrols],
         )
         env.filters["tojson"] = tojson_filter
-        env.globals["raise_exception"] = raise_exception
-        env.globals["strftime_now"] = strftime_now
+        env_globals = cast(MutableMapping[str, Any], env.globals)  # vendored attribute is unannotated
+        env_globals["raise_exception"] = raise_exception
+        env_globals["strftime_now"] = strftime_now
 
         # Normalise messages to dicts for the template
         msg_dicts = []

@@ -5,7 +5,7 @@ import contextlib
 import os
 import platform
 import sys
-from typing import Any, Dict, Iterator, cast
+from typing import Any, Dict, Generator, Iterator, cast
 
 from .api import Response
 
@@ -42,7 +42,7 @@ def _add_thread_args(parser: argparse.ArgumentParser) -> None:
 
 
 @contextlib.contextmanager
-def _silence_stderr() -> Iterator[None]:
+def _silence_stderr() -> Generator[None, None, None]:
     """Redirect fd 2 to /dev/null for native libs that bypass log callbacks."""
     # A native abort inside the block would otherwise discard buffered stdout.
     sys.stdout.flush()
@@ -483,10 +483,7 @@ def cmd_embed(args: argparse.Namespace) -> int:
 
     import json
 
-    embeddings = embedder.embed_batch(texts)
-    # embed_batch may return numpy arrays or plain lists; only call
-    # tolist() on the array variant.
-    print(json.dumps([e.tolist() if hasattr(e, "tolist") else list(e) for e in embeddings]))
+    print(json.dumps(embedder.embed_batch(texts)))
     return 0
 
 
@@ -612,7 +609,7 @@ Answer:"""
     # Construct RAG with the appropriate db_path. The default is
     # ":memory:" (in-memory, ephemeral); --db PATH switches to a
     # file-backed store. Either way the same RAG class handles it.
-    rag_kwargs = {
+    rag_kwargs: Dict[str, Any] = {
         "embedding_model": args.embedding_model,
         "generation_model": args.model,
         "n_gpu_layers": args.n_gpu_layers,

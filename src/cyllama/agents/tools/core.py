@@ -308,6 +308,11 @@ def _generate_schema_from_function(func: Callable[..., Any]) -> Dict[str, Any]:
     return {"type": "object", "properties": properties, "required": required}
 
 
+def _callable_name(f: Callable[..., Any]) -> str:
+    """A callable's ``__name__``; instances and partials fall back to their type name."""
+    return getattr(f, "__name__", type(f).__name__)
+
+
 def _safe_get_type_hints(func: Callable[..., Any]) -> Dict[str, Any]:
     """
     Safely get type hints from a function, handling errors gracefully.
@@ -332,13 +337,15 @@ def _safe_get_type_hints(func: Callable[..., Any]) -> Dict[str, Any]:
         return get_type_hints(func, include_extras=True)
     except NameError as e:
         # Forward reference couldn't be resolved
-        logger.warning("Could not resolve type hints for %s: %s. Using raw annotations.", func.__name__, e)
+        logger.warning("Could not resolve type hints for %s: %s. Using raw annotations.", _callable_name(func), e)
     except TypeError as e:
         # Invalid type annotation
-        logger.warning("Invalid type annotation in %s: %s. Using raw annotations.", func.__name__, e)
+        logger.warning("Invalid type annotation in %s: %s. Using raw annotations.", _callable_name(func), e)
     except Exception as e:
         # Unexpected error
-        logger.warning("Unexpected error getting type hints for %s: %s. Using raw annotations.", func.__name__, e)
+        logger.warning(
+            "Unexpected error getting type hints for %s: %s. Using raw annotations.", _callable_name(func), e
+        )
 
     # Fall back to raw annotations
     try:
@@ -409,7 +416,7 @@ def _python_type_to_json_schema(py_type: type) -> Dict[str, Any]:
 
         base_type = _get_args(py_type)[0]
         inner_schema = _python_type_to_json_schema(base_type)
-        for marker in py_type.__metadata__:
+        for marker in _get_args(py_type)[1:]:  # Annotated's metadata
             _apply_constraint_marker(inner_schema, marker)
         return inner_schema
 
@@ -1078,7 +1085,7 @@ def tool(
     """
 
     def decorator(f: Callable[..., Any]) -> Tool:
-        tool_name = name or f.__name__
+        tool_name = name or _callable_name(f)
         tool_desc = description or inspect.getdoc(f) or f"Execute {tool_name}"
 
         # Generate schema from function signature

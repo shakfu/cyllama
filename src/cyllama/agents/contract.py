@@ -993,10 +993,9 @@ class ContractAgent(AgentProtocol):
         # Extract contracts from tools
         self._tool_contracts: Dict[str, ContractSpec] = {}
         for tool in self.tools:
-            if hasattr(tool, "_contracts"):
-                self._tool_contracts[tool.name] = tool._contracts
-            elif hasattr(tool.func, "_contracts"):
-                self._tool_contracts[tool.name] = tool.func._contracts
+            spec = getattr(tool, "_contracts", None) or getattr(tool.func, "_contracts", None)
+            if isinstance(spec, ContractSpec):
+                self._tool_contracts[tool.name] = spec
 
         # Create or use inner agent
         if inner_agent is not None:

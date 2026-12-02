@@ -116,6 +116,22 @@ follow_imports = "skip"
 module = ["cyllama.agents.constrained", "cyllama.integrations.langchain"]
 disallow_subclassing_any = false
 
+[tool.ty.src]
+exclude = ["src/cyllama/_vendor/"]
+
+[tool.ty.analysis]
+# Cython extensions have no .pyi stubs; the rest are optional integrations.
+allowed-unresolved-imports = [
+    "cyllama.llama.llama_cpp", "cyllama.llama.server.embedded", "cyllama.whisper.whisper_cpp",
+    "cyllama.sd.stable_diffusion", "cyllama.**._speedups",
+    "pypdf", "psycopg.**", "pdfminer.**", "fitz", "sqlite_vec", "qdrant_client.**", "PIL.**",
+    "pgvector.**", "docling.**", "chromadb.**", "langchain.**", "langchain_classic.**",
+]
+
+[tool.ty.rules]
+# mypy strict (warn_unused_ignores) owns the ignores; it needs some that ty does not.
+unused-type-ignore-comment = "ignore"
+
 [tool.pytest.ini_options]
 # "tests" is on pythonpath so that test modules can do
 # `from conftest import DEFAULT_MODEL` without relying on pytest's

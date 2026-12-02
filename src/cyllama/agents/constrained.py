@@ -246,10 +246,9 @@ Use tools when needed, then provide a helpful final answer based on the results.
         elif hasattr(llm, "model") and hasattr(llm, "vocab"):
             import types as _types
 
-            llm.generate_with_grammar = _types.MethodType(  # type: ignore[attr-defined]
-                GrammarConstrainedLLM.generate_with_grammar, llm
-            )
-            llm._ensure_sampler_with_grammar = _types.MethodType(  # type: ignore[attr-defined]
+            patched: Any = llm  # adds attributes LLM does not declare
+            patched.generate_with_grammar = _types.MethodType(GrammarConstrainedLLM.generate_with_grammar, llm)
+            patched._ensure_sampler_with_grammar = _types.MethodType(
                 GrammarConstrainedLLM._ensure_sampler_with_grammar, llm
             )
             self.llm = llm

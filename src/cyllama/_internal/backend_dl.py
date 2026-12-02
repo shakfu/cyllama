@@ -112,10 +112,12 @@ def _exclude_cwd_from_dll_search() -> None:
     planted in the working directory would load first. ``SetDllDirectoryW("")``
     removes the current directory and leaves PATH in the search.
     """
+    if sys.platform != "win32":
+        return
     try:
         import ctypes
 
-        ctypes.windll.kernel32.SetDllDirectoryW("")  # type: ignore[attr-defined]
+        ctypes.windll.kernel32.SetDllDirectoryW("")
     except (AttributeError, OSError):
         pass
 
