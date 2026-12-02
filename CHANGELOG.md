@@ -148,6 +148,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ### Fixed
 
+- **`cyllama sd` reports a crashed generation.** When the generation process died from a signal, the CLI exited silently with status 245 for a segfault. It now names the signal and exits with 128 + N, as a shell does: 139 for SIGSEGV.
+
 - **Process aborts now raise.** llama.cpp, whisper.cpp or stable-diffusion.cpp asserted, and the interpreter exited, in these cases:
 
   - `MtmdContext.eval_chunks` and `MtmdAudioGenerator.step_prompt` with `n_batch` above the context's n_batch;

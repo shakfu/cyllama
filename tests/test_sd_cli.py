@@ -44,6 +44,12 @@ class TestSupervise:
         assert mod._supervise(proc) == 7
         assert proc.events == []  # no terminate/kill on clean exit
 
+    def test_child_killed_by_signal_reports_it(self, capsys):
+        proc = _FakeProc(lambda timeout=None: -11)  # Popen's code for SIGSEGV
+        proc._alive = False
+        assert mod._supervise(proc) == 139  # 128 + 11, not the 245 sys.exit(-11) gave
+        assert "SIGSEGV" in capsys.readouterr().err
+
     def test_keyboardinterrupt_terminates_child_and_returns_130(self):
         calls = {"n": 0}
 

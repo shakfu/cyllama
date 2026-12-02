@@ -61,6 +61,7 @@ Examples:
 
 import argparse
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -1190,6 +1191,23 @@ _ISOLATED_COMMANDS = frozenset(
 _CHILD_ENV_MARKER = "_CYLLAMA_SD_CHILD"
 
 
+def _exit_status(returncode: int) -> int:
+    """Map a child's return code to the shell's convention, reporting a fatal signal.
+
+    Popen gives -N for a child killed by signal N; returned as is, sys.exit
+    turned SIGSEGV into a silent exit status 245.
+    """
+    if returncode >= 0:
+        return returncode
+    signum = -returncode
+    try:
+        name = signal.Signals(signum).name
+    except ValueError:
+        name = f"signal {signum}"
+    print(f"Error: the generation process was killed by {name}.", file=sys.stderr)
+    return 128 + signum
+
+
 def _supervise(proc: "subprocess.Popen[bytes]") -> int:
     """Wait for the child, forwarding Ctrl-C as a kill.
 
@@ -1200,7 +1218,7 @@ def _supervise(proc: "subprocess.Popen[bytes]") -> int:
     parent -- the parent is the sole canceller.
     """
     try:
-        return proc.wait()
+        return _exit_status(proc.wait())
     except KeyboardInterrupt:
         print("\nInterrupted -- stopping...", file=sys.stderr)
         proc.terminate()

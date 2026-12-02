@@ -100,6 +100,18 @@ ggml's SYCL backend requires a GPU device. It has no CPU fallback. Install the d
 
 Package names and recommended install paths drift across distro versions and Intel releases, so we link to Intel's authoritative install pages rather than hard-coding an `apt install` line we can't keep current. Without a GPU, `import cyllama` succeeds, but registering backends aborts the process with `can not find preferred GPU platform`. `import cyllama.sd`, `cyllama info` and loading a model all register backends.
 
+Known issue: stable-diffusion with `--offload-to-cpu` (`offload_params_to_cpu=True`) can segfault after the first sampling step. This was seen on an Arc 140T under WSL2 with oneAPI 2025.3; native Linux is untested. Each crash follows a failed allocation of about 1000 MiB of pinned host memory. Two workarounds held in every run:
+
+- Disable pinned host memory before importing cyllama; ggml-sycl reads this once, at backend initialization:
+
+  ```bash
+  export GGML_SYCL_ENABLE_HOST_PINNED_MEM=0
+  ```
+
+  It applies to the whole process. In one test it slowed Qwen3-4B text generation by about 20% and image generation by about 5%, so set it only for offload runs.
+
+- Add `--diffusion-fa` (`diffusion_flash_attn=True`). Flash attention needs less memory, and no run with it crashed.
+
 You can verify which backend is active after installation:
 
 ```bash
