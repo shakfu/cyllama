@@ -95,11 +95,12 @@ def test_unknown_backend_tag_raises():
         ),
         (
             "cyllama_rocm",
+            # libggml-hip NEEDED in inferna's 7.2.4 wheel (run 46714006893), plus libgomp.
             [
-                "libamdhip64.so.6",
+                "libamdhip64.so.7",
                 "libgomp.so.1",
-                "libhipblas.so.2",
-                "librocblas.so.4",
+                "libhipblas.so.3",
+                "librocblas.so.5",
             ],
         ),
     ],

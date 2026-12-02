@@ -22,8 +22,8 @@ from .defaults import (  # noqa: F401
 # resolved by the dynamic loader. (Static builds link llama.cpp's own libs into
 # the extension, but a vendor runtime like Intel oneAPI stays a dynamic
 # dependency regardless.) Some backend wheels intentionally don't bundle their
-# userspace runtime -- the SYCL wheel leaves the Intel oneAPI runtimes to the
-# host (see installation docs) -- so if that runtime is missing the import fails
+# userspace runtime -- the SYCL wheel leaves the Intel oneAPI runtimes and the
+# ROCm wheel the ROCm runtime to the host -- so if that runtime is missing the import fails
 # with an opaque load error that names a library but not the fix. The
 # runtime-error translator turns those into actionable messages from the
 # host-runtime soname lists in build_config.json; for anything else it returns

@@ -27,7 +27,7 @@ Phase 1 is where upstream llama.cpp CMake options matter. Phase 2 uses cyllama's
 | Metal (macOS) | `GGML_METAL` | Default ON on macOS | OFF (Linux CI) | Default ON on macOS |
 | CUDA (NVIDIA) | `GGML_CUDA` | OFF by default | CUDA 12.4 | ON with `-DGGML_CUDA=ON` |
 | Vulkan | `GGML_VULKAN` | OFF by default | Supported | ON with `-DGGML_VULKAN=ON` |
-| HIP/ROCm (AMD) | `GGML_HIP` | OFF by default | ROCm 6.3 | ON with `-DGGML_HIP=ON` |
+| HIP/ROCm (AMD) | `GGML_HIP` | OFF by default | ROCm 7.2.4 | ON with `-DGGML_HIP=ON` |
 | SYCL (Intel) | `GGML_SYCL` | OFF by default | Supported | ON with `-DGGML_SYCL=ON` |
 | OpenCL | `GGML_OPENCL` | OFF by default | Not built | ON with `-DGGML_OPENCL=ON` |
 | BLAS (CPU) | `GGML_BLAS` | `--blas` / `GGML_BLAS_VENDOR` | Not built | ON with vendor selection |
@@ -82,7 +82,7 @@ The CUDA performance tuning flags (`GGML_CUDA_FORCE_MMQ`, `GGML_CUDA_FORCE_CUBLA
 
 | Option | Local | CI | Upstream |
 |--------|-------|----|----------|
-| `CMAKE_HIP_ARCHITECTURES` | User-provided | `"gfx90a;gfx942;gfx1100"` | User-provided via `GPU_TARGETS` |
+| `CMAKE_HIP_ARCHITECTURES` | User-provided | `"gfx90a;gfx942;gfx1100;gfx1200;gfx1201"` | User-provided via `GPU_TARGETS` |
 | `HIP_PATH` | User's env | `/opt/rocm` | From `hipconfig -R` |
 | `GGML_HIP_ROCWMMA_FATTN` | Forwarded from env (`GGML_HIP_ROCWMMA_FATTN=1`) | Not set | rocWMMA flash attention |
 

@@ -47,7 +47,7 @@ GPU variants are available on PyPI as separate packages (dynamically linked). Al
 
 ```bash
 pip install cyllama-cuda12   # NVIDIA GPU (CUDA 12.4)
-pip install cyllama-rocm     # AMD GPU (ROCm 6.3, requires glibc >= 2.35)
+pip install cyllama-rocm     # AMD GPU (ROCm 7.2, requires glibc >= 2.35)
 pip install cyllama-sycl     # Intel GPU (oneAPI SYCL 2025.3)
 pip install cyllama-vulkan   # Cross-platform GPU (Vulkan)
 ```
@@ -55,6 +55,17 @@ pip install cyllama-vulkan   # Cross-platform GPU (Vulkan)
 Linux GPU wheels are tagged `manylinux_2_35` and require glibc >= 2.35.
 
 All GPU variants install the same `cyllama` Python package -- only the compiled backend differs. Install one at a time (they replace each other). GPU variants require the corresponding driver/runtime installed on your system.
+
+#### `cyllama-cuda12` host prerequisites
+
+The wheel loads `libcudart.so.12`, `libcublas.so.12` and `libcublasLt.so.12` from the host, so install the CUDA 12 runtime and cuBLAS. Minimum NVIDIA driver:
+
+| GPU | Driver | Why |
+|-|-|-|
+| Turing (RTX 20xx, T4) | 525.60.13+ (Windows 528.33+) | Precompiled sm_75 code; covered by [CUDA minor-version compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/) |
+| Ampere and newer (RTX 30xx-50xx, A100, H100) | 550.54.14+ (Windows 551.61+) | The driver JIT-compiles the wheel's CUDA 12.4 PTX, which needs a [12.4-capable driver](https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/index.html) |
+
+If ggml finds no CUDA device, it falls back to the CPU. Check with `nvidia-smi`. If it cannot reach the driver, the NVIDIA kernel module is not loaded. On Ubuntu this happens when a kernel update lands without the matching `linux-modules-nvidia-*` package.
 
 #### `cyllama-sycl` host prerequisites
 

@@ -28,6 +28,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ### Changed
 
+- **ROCm wheels build against ROCm 7.2.4 and add RDNA4.** They built against 6.3.3. The new targets are `gfx1200` and `gfx1201`. ROCm 7 renamed the runtime sonames:
+
+  - `libamdhip64.so.7`
+  - comgr `.so.3`
+  - hipBLAS `.so.3`
+  - rocBLAS `.so.5`
+  - hipBLASLt `.so.1`
+
+  The wheel loads these from the user's ROCm install. So the 6.3 wheel could not load on ROCm 7. This wheel needs ROCm 7.2 or later. On an older ROCm, `import cyllama` names the missing library and the required version. The ROCm smoke test installs the 7.2.4 runtime. It loads each bundled `libggml-*.so`, so a soname mismatch fails CI.
+
 - **Python 3.15 is supported.** The cp312-abi3 wheel passes the full suite on CPython 3.15.2, and CI smoke-tests it on 3.15. Workflow node dispatch uses `inspect.iscoroutinefunction`; the `asyncio` version is deprecated and goes in 3.16.
 
 - **Server defaults follow llama-server.** An omitted `max_tokens` generates to end of generation or a full context, instead of 100 tokens. An omitted `seed` is random, instead of a fixed 1337.

@@ -2,7 +2,8 @@ name: _gpu-smoke
 
 # Reusable workflow: installs each backend's abi3 wheel in a clean venv
 # and checks that it imports, that every compiled extension carries the
-# abi3 tag, and (on Windows) that every bundled ggml-*.dll loads.
+# abi3 tag, that every bundled ggml-*.dll loads (Windows), and that every
+# bundled libggml-*.so loads against the ROCm 7.2.4 runtime (ROCm).
 # Called by build-gpu-wheels-abi3.yml. Do not invoke directly --
 # `workflow_call` only.
 #
@@ -40,6 +41,10 @@ on:
         description: 'Whether the vulkan_macos_intel wheel was built'
         type: boolean
         default: true
+      link_mode:
+        description: 'static or dynamic; a dynamic ROCm wheel must bundle libggml-hip'
+        type: string
+        default: 'dynamic'
 
 permissions:
   contents: read
@@ -195,21 +200,23 @@ jobs:
           cp "$CUDA/driver/nvcuda64.dll" /c/Windows/System32/nvcuda.dll
           cp "$CUDA"/*-archive/bin/{cudart64_12,cublas64_12,cublasLt64_12}.dll /c/Windows/System32/
 
-      - name: Install ROCm 6.3.3 runtime
+      - name: Install ROCm 7.2.4 runtime
         if: steps.check.outputs.skip != 'true' && matrix.backend == 'rocm'
         shell: bash
+        # A stalled Ubuntu mirror once hung apt-get update for 3 hours.
+        timeout-minutes: 30
         run: |
           curl -fsSL https://repo.radeon.com/rocm/rocm.gpg.key | gpg --dearmor | sudo tee /etc/apt/keyrings/rocm.gpg > /dev/null
-          echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] https://repo.radeon.com/rocm/apt/6.3.3 noble main" \
+          echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] https://repo.radeon.com/rocm/apt/7.2.4 noble main" \
             | sudo tee /etc/apt/sources.list.d/rocm.list
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libnuma1 libelf1 libdrm-amdgpu1 libzstd1 zlib1g
-          # A full install is ~18.5 GB, almost all GPU kernel data in hipblaslt,
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo apt-get install -y --no-install-recommends libnuma1 libelf1 libdrm-amdgpu1 libzstd1 zlib1g libatomic1
+          # A full install is mostly GPU kernel data in hipblaslt,
           # rocblas and rocsolver. Extract only the shared libraries.
           ROCM="$RUNNER_TEMP/rocm"
           mkdir -p "$ROCM" "$RUNNER_TEMP/rocm-debs"
           cd "$RUNNER_TEMP/rocm-debs"
-          apt-get download hip-runtime-amd hsa-rocr comgr rocprofiler-register hipblas hipblaslt rocblas rocsolver
+          apt-get download hip-runtime-amd hsa-rocr comgr rocprofiler-register hipblas hipblaslt rocblas rocsolver roctracer
           for deb in ./*.deb; do
             dpkg-deb --fsys-tarfile "$deb" | tar -x -C "$ROCM" --wildcards '*/lib/lib*.so*'
           done
@@ -285,6 +292,39 @@ jobs:
           if failed:
               for d, e in failed:
                   print(f'FAIL {d}: {e}', file=sys.stderr)
+              sys.exit(1)
+          "
+
+      # Load each bundled libggml-*.so with RTLD_NOW against the host ROCm runtime to catch soname drift.
+      - name: Smoke test - library link (ROCm)
+        if: steps.check.outputs.skip != 'true' && matrix.backend == 'rocm'
+        shell: bash
+        env:
+          LINK_MODE: ${{ inputs.link_mode }}
+        run: |
+          source smoke-venv/bin/activate
+          python -c "
+          import ctypes, glob, os, site, sys
+          loaded, failed = [], []
+          for sp in site.getsitepackages():
+              for libs in glob.glob(os.path.join(sp, 'cyllama*.libs')):
+                  for so in sorted(glob.glob(os.path.join(libs, 'libggml-*.so*'))):
+                      try:
+                          ctypes.CDLL(so)
+                      except OSError as e:
+                          failed.append((so, str(e)))
+                      else:
+                          loaded.append(so)
+                          print(f'OK   {so}')
+          for s, e in failed:
+              print(f'FAIL {s}: {e}', file=sys.stderr)
+          # Static builds bundle no libggml-*.so; a dynamic build must have ggml-hip.
+          if not loaded and not failed and os.environ['LINK_MODE'] != 'dynamic':
+              print('::warning::no libggml-*.so found under cyllama*.libs')
+          elif not any('ggml-hip' in s for s in loaded + [f for f, _ in failed]):
+              print('::error::no libggml-hip under cyllama*.libs', file=sys.stderr)
+              sys.exit(1)
+          if failed:
               sys.exit(1)
           "
 

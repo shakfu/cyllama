@@ -193,6 +193,7 @@ jobs:
       cuda_windows: ${{ needs.cuda_windows.result == 'success' }}
       vulkan_windows: ${{ needs.vulkan_windows.result == 'success' }}
       vulkan_macos_intel: ${{ needs.vulkan_macos_intel.result == 'success' }}
+      link_mode: ${{ inputs.link_mode || 'dynamic' }}
 
   collect:
     name: Collect abi3 GPU wheels

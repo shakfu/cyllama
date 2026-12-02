@@ -1,8 +1,9 @@
 """Translate opaque native-library load failures into actionable errors.
 
-Some wheels deliberately do not vendor a backend's userspace runtime -- the
-SYCL wheel omits the Intel oneAPI runtimes (see installation docs). When that
-runtime is absent from the loader path, importing cyllama fails with a bare
+Some wheels deliberately do not vendor a backend's userspace runtime. The SYCL
+wheel omits the Intel oneAPI runtimes (docs/installation.md); the ROCm wheel
+omits the ROCm runtime (docs/build_backends.md). When the omitted runtime is
+absent from the loader path, importing cyllama fails with a bare error such as
 ``libsycl.so.8: cannot open shared object file``, which doesn't tell the user
 what to install.
 
@@ -40,6 +41,16 @@ _REMEDIATION: dict[str, str] = {
         "See docs/installation.md#cyllama-sycl-host-prerequisites for "
         "RPM-based distros, the separate GPU/CPU device-driver "
         "requirement, and links to Intel's install guides."
+    ),
+    "hip": (
+        "cyllama-rocm could not load a required ROCm runtime library:\n"
+        "    {msg}\n\n"
+        "The ROCm wheel does not vendor the ROCm runtime. It needs ROCm 7.2 "
+        "or later on the loader path. ROCm 6.x ships older sonames (for "
+        "example libamdhip64.so.6), so it cannot satisfy this wheel. Install "
+        "ROCm 7.2+ (https://rocm.docs.amd.com/), or pin an older "
+        "cyllama-rocm built for your ROCm version.\n\n"
+        "See docs/build_backends.md#hiprocm-amd-gpus."
     ),
 }
 

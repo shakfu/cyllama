@@ -2369,14 +2369,18 @@ _EXCLUDES_LINUX: dict[str, list[str]] = {
     ],
     "vulkan": ["libvulkan.so.1", "libgomp.so.1"],
     "hip": [
-        "libamdhip64.so.6",
-        "libhipblas.so.2",
-        "librocblas.so.4",
+        "libamdhip64.so.7",
+        "libhipblas.so.3",
+        "librocblas.so.5",
         "libhsa-runtime64.so.1",
         "librocsolver.so.0",
-        "libhipblaslt.so.0",
-        "libamd_comgr.so.2",
+        "libhipblaslt.so.1",
+        "libamd_comgr.so.3",
         "librocprofiler-register.so.0",
+        # Not linked by the wheel; listed so host_runtimes covers hipBLASLt's
+        # roctracer and rocRoller dependencies.
+        "libroctx64.so.4",
+        "librocroller.so.1",
         "libgomp.so.1",
     ],
     "sycl": [
@@ -3312,6 +3316,8 @@ class Application(ShellCmd, metaclass=MetaCommander):
                 "enabled": getenv("GGML_HIP", default=False),
                 "architectures": _opt("CMAKE_HIP_ARCHITECTURES"),
                 "rocwmma_fattn": getenv("GGML_HIP_ROCWMMA_FATTN", default=False),
+                # The ROCm wheel uses the host's ROCm runtime; see the sycl entry.
+                "host_runtimes": [so for so in _EXCLUDES_LINUX["hip"] if so not in _HOST_SYSTEM_SONAMES],
             },
             "metal": {
                 "enabled": getenv("GGML_METAL", default=(PLATFORM == "Darwin")),

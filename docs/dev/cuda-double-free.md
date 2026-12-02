@@ -407,7 +407,7 @@ Although the double-free crash was first observed with CUDA, the `--exclude` app
 
 4. **libgomp bundling is cross-backend.** Any GPU variant that links against OpenMP (which ggml uses for CPU threading) will have auditwheel bundle a private, SONAME-renamed copy of `libgomp.so.1`. This can conflict with other packages (PyTorch, NumPy) that load the system's libgomp in the same process -- see [LightGBM#6595](https://github.com/lightgbm-org/LightGBM/issues/6595).
 
-The full `--exclude` list per backend (runtime libs vary, bundled project libs are the same):
+The full `--exclude` list per backend at 0.2.7, with ROCm 6.x sonames (runtime libs vary, bundled project libs are the same). The current lists are `_EXCLUDES_LINUX` in `scripts/manage.py`:
 
 | Backend | Runtime system lib excludes | Bundled project lib excludes |
 |---|---|---|

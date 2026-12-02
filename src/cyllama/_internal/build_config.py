@@ -54,7 +54,7 @@ def host_runtimes(name: str) -> list[str]:
     """Sonames a backend's wheel leaves to the host (unvendored runtimes).
 
     Populated by ``manage.py`` for backends whose userspace runtime is
-    deliberately not bundled (currently only ``sycl``). Empty for every other
+    deliberately not bundled (``sycl`` and ``hip``). Empty for every other
     backend, and empty when ``build_config.json`` predates this field.
     """
     entry = backend().get(name, {})

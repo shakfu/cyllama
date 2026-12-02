@@ -1,6 +1,6 @@
 name: _gpu-build-rocm
 
-# Reusable workflow: builds ROCm 6.3 abi3 wheels for Linux x86_64.
+# Reusable workflow: builds ROCm 7.2 abi3 wheels for Linux x86_64.
 # Called by build-gpu-wheels-abi3.yml, which owns the trigger, the
 # per-backend opt-out, and the release. Do not invoke directly --
 # `workflow_call` only.
@@ -26,7 +26,7 @@ env:
 
 jobs:
   build:
-    name: ROCm 6.3 abi3 - Linux x86_64 (${{ inputs.link_mode }})
+    name: ROCm 7.2 abi3 - Linux x86_64 (${{ inputs.link_mode }})
     runs-on: ubuntu-22.04
     timeout-minutes: 240
 
@@ -86,7 +86,7 @@ jobs:
           CIBW_BEFORE_ALL_LINUX: >
             dnf install -y git epel-release &&
             dnf install -y ccache &&
-            dnf install -y https://repo.radeon.com/amdgpu-install/6.3.3/rhel/8.10/amdgpu-install-6.3.60303-1.el8.noarch.rpm &&
+            dnf install -y https://repo.radeon.com/amdgpu-install/7.2.4/rhel/8.10/amdgpu-install-7.2.4.70204-1.el8.noarch.rpm &&
             dnf install -y rocm-hip-runtime-devel hipblas-devel rocblas-devel libstdc++-static &&
             ls -d /opt/rocm-* | head -1 | xargs -I{} ln -sf {} /opt/rocm &&
             ln -sf /usr/lib/gcc/x86_64-redhat-linux/8/libstdc++.a /opt/rocm/lib/libstdc++.a &&
@@ -100,7 +100,7 @@ jobs:
             CMAKE_C_COMPILER_LAUNCHER=ccache
             CMAKE_CXX_COMPILER_LAUNCHER=ccache
             CMAKE_HIP_COMPILER_LAUNCHER=ccache
-            CMAKE_HIP_ARCHITECTURES="gfx90a;gfx942;gfx1100"
+            CMAKE_HIP_ARCHITECTURES="gfx90a;gfx942;gfx1100;gfx1200;gfx1201"
             HIP_PATH=/opt/rocm
             GGML_NATIVE=OFF GGML_HIP=1 GGML_METAL=0
             SD_USE_VENDORED_GGML=${{ inputs.link_mode == 'dynamic' && '0' || '1' }}
@@ -115,7 +115,7 @@ jobs:
             GGML_HIP=1
             GGML_METAL=0
             HIP_PATH=/opt/rocm
-            CMAKE_HIP_ARCHITECTURES="gfx90a;gfx942;gfx1100"
+            CMAKE_HIP_ARCHITECTURES="gfx90a;gfx942;gfx1100;gfx1200;gfx1201"
             PATH=/opt/rocm/bin:$PATH
             LD_LIBRARY_PATH=/opt/rocm/lib:$LD_LIBRARY_PATH
             LIBRARY_PATH=/usr/lib/gcc/x86_64-redhat-linux/8:$LIBRARY_PATH

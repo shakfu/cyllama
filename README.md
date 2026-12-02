@@ -137,7 +137,7 @@ GPU variants are available on PyPI as separate packages (dynamically linked). Al
 
 ```sh
 pip install cyllama-cuda12   # NVIDIA GPU (CUDA 12.4)
-pip install cyllama-rocm     # AMD GPU (ROCm 6.3, requires glibc >= 2.35)
+pip install cyllama-rocm     # AMD GPU (ROCm 7.2, requires glibc >= 2.35)
 pip install cyllama-sycl     # Intel GPU (oneAPI SYCL 2025.3)
 pip install cyllama-vulkan   # Cross-platform GPU (Vulkan)
 ```
@@ -145,6 +145,8 @@ pip install cyllama-vulkan   # Cross-platform GPU (Vulkan)
 Linux GPU wheels are tagged `manylinux_2_35` and require glibc >= 2.35.
 
 All variants install the same `cyllama` Python package -- only the compiled backend differs. Install one at a time (they replace each other). GPU variants require the corresponding driver/runtime installed on your system.
+
+`cyllama-cuda12` needs the host CUDA 12 runtime and cuBLAS, and NVIDIA driver 525+ (Turing) or 550+ (Ampere and newer). See [`docs/installation.md`](docs/installation.md#cyllama-cuda12-host-prerequisites).
 
 `cyllama-sycl` has two host prerequisites it does not vendor: the [Intel oneAPI](https://www.intel.com/content/www/us/en/developer/tools/oneapi/oneapi-toolkit.html) userspace runtimes, pinned to 2025.3 (`intel-oneapi-compiler-dpcpp-cpp-runtime-2025.3`, `intel-oneapi-openmp-2025.3`, `intel-oneapi-mkl-core-2025.3`, `intel-oneapi-mkl-sycl-blas-2025.3`, `intel-oneapi-dnnl-2025.3` -- needed for `import` to succeed) and an Intel GPU with its OpenCL or Level Zero driver (there is no CPU fallback; without a GPU, backend registration aborts the process). See [`docs/installation.md`](docs/installation.md#cyllama-sycl-host-prerequisites) for the full breakdown and links to Intel's install guides.
 
@@ -715,7 +717,7 @@ Pre-built wheels on PyPI:
 | `cyllama` | Metal | macOS | x86_64 (Intel) | static |
 | `cyllama-cuda12` | CUDA 12.4 | Linux | x86_64 | dynamic |
 | `cyllama-cuda12` | CUDA 12.4 | Windows | x86_64 | dynamic |
-| `cyllama-rocm` | ROCm 6.3 | Linux | x86_64 | dynamic |
+| `cyllama-rocm` | ROCm 7.2 | Linux | x86_64 | dynamic |
 | `cyllama-sycl` | Intel SYCL (oneAPI 2025.3) | Linux | x86_64 | dynamic |
 | `cyllama-vulkan` | Vulkan | Linux | x86_64 | dynamic |
 | `cyllama-vulkan` | Vulkan | Windows | x86_64 | dynamic |
