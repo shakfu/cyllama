@@ -17,8 +17,9 @@ Supported, each checked against upstream llama-server:
 - ``lfm2-d1-omni``: laya's embedding rows, prompt pieces cut to token budgets.
 
 Text only: a request with images or audio is refused. openjev and nimble use
-lev's label path but are untested; clef and vllm-decision2 need
-``llama_batch_ext_set_decision_order``, which is not in ``llama.h``.
+lev's label path but are untested; clef, clef-omni and vllm-decision2 need
+the pool-span and attention-scope batch API, which is only in upstream's
+internal ``src/llama-ext.h``, not in ``llama.h``.
 """
 
 from __future__ import annotations
@@ -46,6 +47,12 @@ DECISION_TYPES = (
     "vllm-d3",
     "lfm2-d1",
     "lfm2-d1-omni",
+    "granite-switch",
+    "h2o-lightning",
+    "openbmb-minicpm-ocr-jev",
+    "lfm3-d1",
+    "lfm3-d1-omni",
+    "cloudflare-clef-omni",
 )
 SUPPORTED_TYPES = ("laya", "lev", "kev", "pplx-decider", "vllm-d3", "lfm2-d1", "lfm2-d1-omni")
 _LABEL_TYPES = ("lev", "pplx-decider", "vllm-d3")  # one label token per option, A..Z then AA..ZZ

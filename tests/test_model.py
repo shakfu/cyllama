@@ -1,3 +1,4 @@
+import gc
 import platform
 import pytest
 
@@ -49,6 +50,19 @@ def test_model_load_cancel(model_path):
     cy.llama_backend_free()
 
 
+def test_vocab_only_model(model_path):
+    """A vocab-only model has no layers; loading it aborted the process on the head counts."""
+    params = cy.LlamaModelParams()
+    params.vocab_only = True
+    model = cy.LlamaModel(model_path, params)
+    assert model.n_layer == 0 and model.n_head == 0 and model.n_head_kv == 0
+    vocab = model.get_vocab()
+    assert vocab.n_vocab == 128256
+    assert vocab.tokenize("hello", False, False) == [15339]
+    del vocab, model
+    gc.collect()
+
+
 def test_autorelease(model_path):
     # need to wrap in a thread here.
     cy.llama_backend_init()
@@ -63,6 +77,9 @@ def test_autorelease(model_path):
     assert model.n_layer == 16
     # Llama-3.2-1B has no multi-token-prediction (nextn) layers.
     assert model.n_layer_nextn == 0
+    assert model.dflash_variant == cy.LLAMA_DFLASH_VARIANT_NONE
+    # upstream reads only the tokenizer.tts_dict(s) string arrays
+    assert model.meta_arr_str("tokenizer.tts_dicts") is None
     assert model.n_head == 32
     assert model.n_head_kv == 8
     assert model.rope_freq_scale_train == 1.0

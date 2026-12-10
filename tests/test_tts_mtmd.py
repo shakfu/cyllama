@@ -67,10 +67,14 @@ def test_audio_generator_api():
     info = mtmd.gen_audio_info
     assert info["type"] == cy.MtmdGenAudioType.QWEN3TTS
     assert info["sample_rate"] == 24000
+    assert info["n_channels"] == 1
     assert cy.get_mmproj_caps(str(MMPROJ))["gen_audio"] is True
     caps = mtmd.capabilities
     assert caps["audio_gen"] is True and caps["audio_gen_spk_ref"] is True
     assert caps["vision"] is False and caps["audio_stream"] is False
+    assert caps["audio_duplex"] is False
+    # Qwen3-TTS has no letter-to-sound model
+    assert mtmd.gen_audio_g2p("hello") is None
 
     # the Base variant clones from a reference clip and has no predefined voices
     assert info["n_voices"] == 0
@@ -79,9 +83,18 @@ def test_audio_generator_api():
         mtmd.gen_audio_voice("female")
     ref = cy.MtmdBitmap.from_file(mtmd, str(ROOT / "tests" / "samples" / "jfk.wav"))
     assert ref.is_audio is True and ref.is_voice is False
-    del ref
+    ref.set_transcript("And so my fellow Americans")
+    ref.set_transcript(None)
 
     gen = cy.MtmdAudioGenerator(ctx, mtmd)
+    assert gen.max_frames >= 0
+    # out-of-range values are rejected before upstream checks model support
+    with pytest.raises(ValueError, match="delivery settings"):
+        gen.set_input(TEXT, speed=-1.0)
+    with pytest.raises(ValueError, match="delivery settings"):
+        gen.set_input(TEXT, flow_steps=2000)
+    gen.set_input(TEXT, speaker=ref, speaker_text="And so my fellow Americans")
+    del ref
     gen.set_input(TEXT)
     with pytest.raises(RuntimeError, match="step_prompt"):
         gen.step_gen(0)

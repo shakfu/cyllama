@@ -86,6 +86,7 @@ class TestCapabilities:
             "audio",
             "video",
             "audio_stream",
+            "audio_duplex",
             "text_gen",
             "audio_gen",
             "audio_gen_spk_ref",
@@ -93,6 +94,7 @@ class TestCapabilities:
         assert all(type(v) is bool for v in caps.values())
         assert caps["vision"] is True and caps["chat"] is True and caps["text_gen"] is True
         assert caps["audio_gen"] is False and caps["audio_gen_spk_ref"] is False
+        assert caps["audio_duplex"] is False
         assert caps["audio"] == mctx.supports_audio
         # video needs vision, plus the MTMD_VIDEO build option
         assert caps["video"] in (False, caps["vision"])

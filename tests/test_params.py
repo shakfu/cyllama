@@ -1,6 +1,7 @@
 import pytest
 # pytest.skip(allow_module_level=True)
 
+import gc
 import platform
 
 from pytest import approx
@@ -223,8 +224,95 @@ def test_default_model_quantize_params():
     assert params.keep_split == False
     # max_buf_size is new in llama.cpp v0.4.0; the default params set 8 GiB
     assert params.max_buf_size == 8 * 1024**3
+    assert params.abort_callback is None
+    with pytest.raises(TypeError, match="callable"):
+        params.abort_callback = 1
+
+
+def test_model_quantize_abort(model_path, tmp_path):
+    params = cy.LlamaModelQuantizeParams()
+    params.ftype = 2  # LLAMA_FTYPE_MOSTLY_Q4_0
+    params.allow_requantize = True
+    calls = []
+    params.abort_callback = lambda: calls.append(1) or True
+    with pytest.raises(InterruptedError, match="abort_callback"):
+        cy.model_quantize(model_path, str(tmp_path / "out.gguf"), params)
+    assert calls == [1]  # polled before the first tensor
+
+
+def test_quantize_imatrix_and_targets():
+    params = cy.LlamaModelQuantizeParams()
+    assert params.imatrix is None
+    assert params.target_bpw == -1.0 and params.target_size == -1
+    params.imatrix = {"blk.0.attn_q.weight": [1.0, 2.0], "empty": []}
+    assert params.imatrix == {"blk.0.attn_q.weight": [1.0, 2.0], "empty": []}
+    params.target_bpw = 4.5
+    params.target_size = 1 << 30
+    assert params.target_bpw == 4.5 and params.target_size == 1 << 30
+    params.imatrix = None
+    assert params.imatrix is None
+    with pytest.raises(TypeError, match="dict"):
+        params.imatrix = [1.0]
+    with pytest.raises(TypeError, match="tensor names"):
+        params.imatrix = {"": [1.0]}
+
+
+def test_model_quantize_receives_imatrix(model_path, tmp_path):
+    # upstream rejects a non-finite imatrix before it polls abort_callback,
+    # so the error type shows whether the imatrix reached llama_model_quantize
+    params = cy.LlamaModelQuantizeParams()
+    params.ftype = 2  # LLAMA_FTYPE_MOSTLY_Q4_0
+    params.abort_callback = lambda: True
+    params.imatrix = {"blk.0.attn_q.weight": [float("nan")]}
+    with pytest.raises(RuntimeError, match="llama_model_quantize failed"):
+        cy.model_quantize(model_path, str(tmp_path / "out.gguf"), params)
     params.max_buf_size = 1 << 30
     assert params.max_buf_size == 1 << 30
+
+
+@pytest.mark.parametrize("cls", [cy.LlamaModelParams, cy.LlamaModelQuantizeParams])
+def test_kv_overrides_setter(cls):
+    params = cls()
+    assert params.kv_overrides is None
+    kv = {"a.b": True, "a.i": -3, "a.f": 0.5, "a.s": "x" * 127}
+    params.kv_overrides = kv
+    assert params.kv_overrides == kv
+    params.kv_overrides = None
+    assert params.kv_overrides is None
+    with pytest.raises(TypeError, match="dict"):
+        params.kv_overrides = [("a", 1)]
+    with pytest.raises(TypeError, match="non-empty"):
+        params.kv_overrides = {"": 1}
+    with pytest.raises(TypeError, match="bool, int, float or str"):
+        params.kv_overrides = {"a": [1]}
+    with pytest.raises(ValueError, match="127 bytes"):
+        params.kv_overrides = {"k" * 128: 1}
+    with pytest.raises(ValueError, match="127 bytes"):
+        params.kv_overrides = {"a": "x" * 128}
+    with pytest.raises(OverflowError):
+        params.kv_overrides = {"a": 1 << 63}
+
+
+def test_model_kv_overrides_apply_at_load(model_path):
+    params = cy.LlamaModelParams()
+    params.n_gpu_layers = 0
+    params.kv_overrides = {"llama.context_length": 4096}
+    model = cy.LlamaModel(model_path, params)
+    assert model.n_ctx_train == 4096
+    del model
+    gc.collect()
+
+
+def test_model_quantize_writes_kv_overrides(model_path, tmp_path):
+    params = cy.LlamaModelQuantizeParams()
+    params.only_copy = True
+    kv = {"x.s": "hi", "x.i": 7, "x.f": 0.5, "x.b": True}
+    params.kv_overrides = kv
+    out = tmp_path / "out.gguf"
+    cy.model_quantize(model_path, str(out), params)
+    ctx = cy.GGUFContext.from_file(str(out))
+    assert {k: ctx.get_value(k) for k in kv} == kv
+    ctx.close()
 
 
 def test_default_ggml_threadpool_params():

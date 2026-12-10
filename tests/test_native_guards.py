@@ -1,6 +1,7 @@
 """Inputs that llama.cpp rejects with GGML_ASSERT / GGML_ABORT, which kill the
 process. The wrapper must raise first. Each call here aborted before its guard."""
 
+import gc
 import os
 
 import pytest
@@ -243,6 +244,39 @@ class TestLlamaBatchGuards:
         b.close()
         with pytest.raises(RuntimeError, match="closed"):
             _small_ctx(model).decode(b)
+
+    @pytest.mark.parametrize(
+        "token, seq_ids, match",
+        [(-1, [0], "invalid token id"), (1, [5], "seq_id outside"), (1, [], "no seq_id")],
+        ids=["token", "seq_id", "no_seq"],
+    )
+    def test_decode_rejects_bad_entry(self, model, token, seq_ids, match):
+        ctx = _small_ctx(model)
+        b = cy.LlamaBatch(n_tokens=4, embd=0, n_seq_max=1)
+        b.add(token, 0, seq_ids, True)
+        with pytest.raises(ValueError, match=match):
+            ctx.decode(b)
+        # the context's reused llama_batch_ext is cleared on the next decode
+        b.clear()
+        b.add(1, 0, [0], True)
+        assert ctx.decode(b) == 0
+        del ctx
+        gc.collect()
+
+    def test_decode_token_in_two_sequences(self, model):
+        p = cy.LlamaContextParams()
+        p.n_ctx = 128
+        p.n_seq_max = 2
+        p.kv_unified = True
+        ctx = cy.LlamaContext(model, p)
+        tokens = model.get_vocab().tokenize(PROMPT, add_special=True, parse_special=False)
+        b = cy.LlamaBatch(n_tokens=len(tokens), embd=0, n_seq_max=2)
+        for i, t in enumerate(tokens):
+            b.add(t, i, [0, 1], i == len(tokens) - 1)
+        assert ctx.decode(b) == 0
+        assert ctx.memory_seq_pos_max(0) == ctx.memory_seq_pos_max(1) == len(tokens) - 1
+        del ctx
+        gc.collect()
 
     def test_closed_batch_not_pooled(self):
         cy.reset_batch_pool()

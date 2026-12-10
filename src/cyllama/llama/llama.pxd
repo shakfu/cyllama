@@ -179,6 +179,14 @@ cdef extern from "llama.h":
         LLAMA_CONTEXT_TYPE_DEFAULT = 0
         LLAMA_CONTEXT_TYPE_MTP     = 1
 
+    # the head on the block of a DFlash draft model
+    cdef enum llama_dflash_variant:
+        LLAMA_DFLASH_VARIANT_NONE     = -1 # not a DFlash draft model
+        LLAMA_DFLASH_VARIANT_DFLASH   = 0
+        LLAMA_DFLASH_VARIANT_DFLASH2  = 1
+        LLAMA_DFLASH_VARIANT_DSPARK   = 2
+        LLAMA_DFLASH_VARIANT_LILICORR = 3
+
     ctypedef struct llama_token_data:
         llama_token id  # token id
         float logit     # log-odds of the token
@@ -208,6 +216,7 @@ cdef extern from "llama.h":
     #               - if embeddings: all tokens are output
     #               - if not:        only the last token is output
     #            )
+    # [DEPRECATED] upstream; declared for header coverage only, cyllama does not use it
     #
     ctypedef struct llama_batch:
         int32_t n_tokens
@@ -370,6 +379,15 @@ cdef extern from "llama.h":
         const llama_model_tensor_override * tt_overrides            # pointer to tensor overrides
         const int32_t * prune_layers                                # pointer to layer indices to prune
         size_t max_buf_size                                         # max bytes of tensor rows kept in memory at once, 0 = default (8 GiB)
+        const llama_model_imatrix_data * activations                # pointer to activations data
+        const llama_model_imatrix_data * statistics                 # pointer to statistics data
+        const char * const * stats_schema                           # pointer to statistics schema names
+        float target_bpw                                            # target bits per weight (bpw)
+        int64_t target_size                                         # target file size in bytes
+        const char * state_file                                     # pointer to bpw state file
+        const ggml.ggml_type * target_exclude                       # pointer to excluded GGML_TYPEs
+        ggml.ggml_abort_callback abort_callback                     # callback to abort quantization
+        void * abort_callback_data                                  # pointer to user data for abort_callback
 
     ctypedef struct llama_logit_bias:
         llama_token token
@@ -532,6 +550,12 @@ cdef extern from "llama.h":
     # Get metadata value as a string by index
     cdef int32_t llama_model_meta_val_str_by_index(const llama_model * model, int32_t i, char * buf, size_t buf_size)
 
+    # GGUF string-array metadata; only tokenizer.tts_dicts and tokenizer.tts_dict.* are supported
+    # element count, or -1 if there is no such array
+    cdef int32_t llama_model_meta_arr_n(const llama_model * model, const char * key)
+    # element i, owned by the model; NULL if not found
+    cdef const char * llama_model_meta_arr_str(const llama_model * model, const char * key, int32_t i)
+
     # Get a string describing the model type
     cdef int32_t llama_model_desc(const llama_model * model, char * buf, size_t buf_size)
 
@@ -577,6 +601,8 @@ cdef extern from "llama.h":
     # NextN / speculative draft model queries
     #
 
+    # the DFlash variant the model loader picked from the head of the draft
+    cdef llama_dflash_variant llama_model_dflash_variant(const llama_model * model)
     # DFlash2 selector: candidate tokens kept per block position; 0 if the model has no selector head
     cdef int32_t llama_model_dflash_selector_top_k(const llama_model * model)
     cdef const int32_t * llama_model_target_layer_ids(const llama_model * model)
@@ -831,49 +857,9 @@ cdef extern from "llama.h":
     # -------------------------------------------------------------------------
     # Decoding
 
-    # Return batch for single sequence of tokens
-    # The sequence ID will be fixed to 0
-    # The position of the tokens will be tracked automatically by llama_decode
-    #
-    # NOTE: this is a helper function to facilitate transition to the new batch API - avoid using it
-    #
-    cdef llama_batch llama_batch_get_one(llama_token * tokens, int32_t n_tokens)
-
-
-    # Allocates a batch of tokens on the heap that can hold a maximum of n_tokens
-    # Each token can be assigned up to n_seq_max sequence ids
-    # The batch has to be freed with llama_batch_free()
-    # If embd != 0, llama_batch.embd will be allocated with size of n_tokens * embd * sizeof(float)
-    # Otherwise, llama_batch.token will be allocated to store n_tokens llama_token
-    # The rest of the llama_batch members are allocated with size n_tokens
-    # All members are left uninitialized
-    cdef llama_batch llama_batch_init(
-            int32_t n_tokens,
-            int32_t embd,
-            int32_t n_seq_max)
-
-    # Frees a batch of tokens allocated with llama_batch_init()
-    cdef void llama_batch_free( llama_batch batch)
-
-    # Processes a batch of tokens with the ecoder part of the encoder-decoder model.
-    # Stores the encoder output internally for later use by the decoder cross-attention layers.
-    #   0 - success
-    # < 0 - error. the memory state is restored to the state before this call
-    cdef int32_t llama_encode(llama_context * ctx, llama_batch batch) nogil
-
-    # Process a batch of tokens.
-    # Requires the context to have a memory.
-    # For encode-decoder contexts, processes the batch using the decoder.
-    # Positive return values does not mean a fatal error, but rather a warning.
-    # Upon fatal-error or abort, the ubatches that managed to be been processed will remain in the memory state of the context
-    #   To handle this correctly, query the memory state using llama_memory_seq_pos_min() and llama_memory_seq_pos_max()
-    # Upon other return values, the memory state is restored to the state before this call
-    #    0 - success
-    #    1 - could not find a KV slot for the batch (try reducing the size of the batch or increase the context)
-    #    2 - aborted     (processed ubatches will remain in the context's memory)
-    #   -1 - invalid input batch
-    # < -1 - fatal error (processed ubatches will remain in the context's memory)
-    cdef int32_t llama_decode(llama_context * ctx, llama_batch batch) nogil
+    # llama_batch_get_one, llama_batch_init, llama_batch_free, llama_encode and
+    # llama_decode are deprecated upstream and not declared; LlamaBatch input
+    # goes through llama_batch_ext + llama_process (see LlamaContext.decode).
 
     #
     # Extended batch API

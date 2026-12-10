@@ -2,8 +2,8 @@
 """cyllama: a thin cython wrapper of llama.cpp"""
 
 
-from libc.stdint cimport uint8_t, int32_t, int64_t, uint32_t, uint64_t
-from libc.string cimport strlen, strcmp, memset
+from libc.stdint cimport int8_t, uint8_t, int32_t, int64_t, uint32_t, uint64_t
+from libc.string cimport strlen, strcmp, memset, memcpy
 from libc.stdlib cimport malloc, calloc, realloc, free
 from libc.math cimport INFINITY
 from libc.stdio cimport FILE, fdopen, fclose
@@ -42,7 +42,6 @@ from typing import Optional, Sequence, Callable
 #     'LlamaTokenData',
 #     'LlamaTokenDataArray',
 #     'LlamaBatch',
-#     'LlamaModelKvOverride',
 #     'LlamaModelTensorBuftOverride',
 #     'LlamaModelParams',
 #     'LlamaContextParams',
@@ -126,6 +125,13 @@ cpdef enum:
 cpdef enum:
     LLAMA_PROCESS_TYPE_ENCODE = 0
     LLAMA_PROCESS_TYPE_DECODE = 1
+
+cpdef enum:
+    LLAMA_DFLASH_VARIANT_NONE = -1     # not a DFlash draft model
+    LLAMA_DFLASH_VARIANT_DFLASH = 0
+    LLAMA_DFLASH_VARIANT_DFLASH2 = 1
+    LLAMA_DFLASH_VARIANT_DSPARK = 2
+    LLAMA_DFLASH_VARIANT_LILICORR = 3
 
 
 # callbacks
@@ -359,8 +365,7 @@ cdef class BatchMemoryPool:
         if key in self._pools and self._pools[key]:
             batch = self._pools[key].pop()
             # Reset batch state for reuse
-            batch._n_tokens = n_tokens
-            batch.p.n_tokens = 0  # Will be set by user
+            batch._count = 0  # Will be set by user
             return batch
         else:
             # Create new batch
@@ -375,7 +380,7 @@ cdef class BatchMemoryPool:
         cdef tuple key = (batch._n_tokens, batch.embd, batch.n_seq_max)
 
         # A closed batch has freed arrays; handing it out again would reuse them.
-        if batch._closed or not batch.owner:
+        if batch._closed:
             return
 
         # Don't pool very large allocations
@@ -704,33 +709,37 @@ cdef class LlamaTokenDataArray:
 
 
 cdef class LlamaBatch:
-    """Input data for llama_decode
+    """Token input for :meth:`LlamaContext.decode` and :meth:`LlamaContext.encode`.
 
-    A llama_batch object can contain input about one or many sequences
-    The provided arrays (i.e. token, pos, etc.) must have size of n_tokens
-
-    Token input only. For embedding input use :class:`LlamaBatchExt` (``add_embd``).
-
-    - token  : the token ids of the input
-    - pos    : the positions of the respective token in the sequence
-               (if set to NULL, the token position will be tracked automatically by llama_decode)
-    - seq_id : the sequence to which the respective token belongs
-               (if set to NULL, the sequence ID will be assumed to be 0)
-    - logits : if zero, the logits (and/or the embeddings) for the respective token will not be output
-               (if set to NULL, only the logits for last token will be returned)
+    Holds up to ``n_tokens`` entries. Each has a token id, a position, up to
+    ``n_seq_max`` sequence ids, and an output flag that requests its logits
+    (and embeddings). The context copies the entries into a ``llama_batch_ext``
+    and runs ``llama_process``. For embedding input use :class:`LlamaBatchExt`.
     """
-    cdef llama.llama_batch p
-    cdef int _n_tokens
-    # `_embd` and `_n_seq_max` reflect the values passed to
-    # llama_batch_init at allocation time; the wrapper exposes them
-    # read-only via @property because mutating them from Python would
-    # desynchronize cached pool keys (see BatchMemoryPool.return_batch)
+    cdef llama.llama_token * _token
+    cdef llama.llama_pos * _pos
+    cdef int32_t * _n_seq_id
+    cdef llama.llama_seq_id * _seq_id  # n_seq_max slots per entry, row-major
+    cdef int8_t * _logits
+    cdef int _count     # entries in use
+    cdef int _n_tokens  # capacity
+    # `_embd` and `_n_seq_max` are fixed at allocation time; the wrapper
+    # exposes them read-only via @property because mutating them from Python
+    # would desynchronize cached pool keys (see BatchMemoryPool.return_batch)
     # and lie about the actual array sizes.
     cdef int _embd
     cdef int _n_seq_max
     cdef public bint verbose
-    cdef bint owner
     cdef bint _closed
+
+    def __cinit__(self):
+        self._token = NULL
+        self._pos = NULL
+        self._n_seq_id = NULL
+        self._seq_id = NULL
+        self._logits = NULL
+        self._count = 0
+        self._n_tokens = 0
 
     def __init__(self, *, n_tokens: int, n_seq_max: int, embd: int = 0, verbose: bool = True):
         """Allocates a batch that can hold a maximum of `n_tokens` tokens
@@ -740,36 +749,49 @@ cdef class LlamaBatch:
         `embd` must be 0. An embedding batch (`embd != 0`) had no way to fill
         its embedding array and no token array; use :class:`LlamaBatchExt`.
         """
-        # llama_batch_init writes seq_id[n_tokens], and token writes go through seq_id[i][0].
         if n_tokens < 0:
             raise ValueError(f"n_tokens must be >= 0, got {n_tokens}")
         if embd != 0:
             raise ValueError("LlamaBatch holds tokens only (embd must be 0); use LlamaBatchExt.add_embd for embeddings")
         if n_seq_max < 1:
             raise ValueError(f"n_seq_max must be >= 1, got {n_seq_max}")
+        self._free()
+        cdef size_t n = n_tokens if n_tokens > 0 else 1
+        self._token = <llama.llama_token *>malloc(n * sizeof(llama.llama_token))
+        self._pos = <llama.llama_pos *>malloc(n * sizeof(llama.llama_pos))
+        self._n_seq_id = <int32_t *>malloc(n * sizeof(int32_t))
+        self._seq_id = <llama.llama_seq_id *>malloc(n * n_seq_max * sizeof(llama.llama_seq_id))
+        self._logits = <int8_t *>calloc(n, sizeof(int8_t))
+        if (self._token is NULL or self._pos is NULL or self._n_seq_id is NULL
+                or self._seq_id is NULL or self._logits is NULL):
+            self._free()
+            raise MemoryError(f"cannot allocate a LlamaBatch of {n_tokens} tokens")
         self._n_tokens = n_tokens
         self._embd = embd
         self._n_seq_max = n_seq_max
+        self._count = 0
+        self._closed = False
         self.verbose = verbose
-        self.owner = True
 
-        self.p = llama.llama_batch_init(
-            self._n_tokens, self._embd, self._n_seq_max
-        )
+    cdef void _free(self) noexcept:
+        free(self._token)
+        free(self._pos)
+        free(self._n_seq_id)
+        free(self._seq_id)
+        free(self._logits)
+        self._token = NULL
+        self._pos = NULL
+        self._n_seq_id = NULL
+        self._seq_id = NULL
+        self._logits = NULL
 
     def __dealloc__(self):
-        """The batch has to be freed with `llama_batch_free()`"""
-        if self.owner is True:
-            llama.llama_batch_free(self.p)
-            self.owner = False
+        self._free()
 
     def close(self):
-        """Release the underlying batch immediately. Idempotent."""
-        if self.owner is True:
-            llama.llama_batch_free(self.p)
-            self.owner = False
-        # Drop the freed pointers so no later write or decode can reach them.
-        memset(&self.p, 0, sizeof(self.p))
+        """Release the underlying arrays immediately. Idempotent."""
+        self._free()
+        self._count = 0
         self._n_tokens = 0
         self._closed = True
 
@@ -785,20 +807,30 @@ cdef class LlamaBatch:
         self.close()
         return False
 
-    @staticmethod
-    cdef LlamaBatch from_instance(llama.llama_batch batch):
-        cdef LlamaBatch wrapper = LlamaBatch.__new__(LlamaBatch)
-        wrapper.p = batch
-        wrapper._n_tokens = batch.n_tokens
-        wrapper._embd = 0 if batch.embd == NULL else 1
-        wrapper._n_seq_max = 1  # Default for llama_batch_get_one
-        wrapper.verbose = True
-        wrapper.owner = False  # Important: we don't own this batch, so don't free it
-        return wrapper
+    cdef int32_t _fill_ext(self, llama.llama_batch_ext * ext) noexcept:
+        """Copy the entries into ``ext``. Returns 0, or -1 full, -2 bad token, -3 bad seq_id, -4 no seq_id."""
+        cdef int i, j
+        cdef int32_t idx
+        cdef llama.llama_seq_id * sids
+        llama.llama_batch_ext_clear(ext)
+        for i in range(self._count):
+            if self._n_seq_id[i] < 1:
+                return -4
+            sids = &self._seq_id[i * self._n_seq_max]
+            idx = llama.llama_batch_ext_add_token(ext, sids[0], self._token[i])
+            if idx < 0:
+                return idx
+            # add_seq must precede the set_* calls
+            for j in range(1, self._n_seq_id[i]):
+                if not llama.llama_batch_ext_add_seq(ext, idx, sids[j]):
+                    return -3
+            llama.llama_batch_ext_set_pos(ext, idx, &self._pos[i])
+            llama.llama_batch_ext_set_output_logits(ext, idx, self._logits[i] != 0)
+        return 0
 
     @property
     def n_tokens(self) -> int:
-        return self.p.n_tokens
+        return self._count
 
     @property
     def embd(self) -> int:
@@ -811,7 +843,7 @@ cdef class LlamaBatch:
         return self._n_seq_max
 
     def reset(self):
-        self.p.n_tokens = 0
+        self._count = 0
 
     def add(self, llama.llama_token id, llama.llama_pos pos, list[int] seq_ids, bint logits):
         """Add a single token to the batch with position and sequence ID tracking.
@@ -826,25 +858,26 @@ cdef class LlamaBatch:
             IndexError: If batch is full
         """
         self._check_writable()
-        cdef int n = self.p.n_tokens
+        cdef int n = self._count
         cdef int n_seq = len(seq_ids)
+        cdef int i
         if n >= self._n_tokens:
             raise IndexError(f"Batch is full (capacity={self._n_tokens})")
-        if n_seq > self.n_seq_max:
+        if n_seq > self._n_seq_max:
             raise ValueError(
-                f"len(seq_ids)={n_seq} exceeds n_seq_max={self.n_seq_max}"
+                f"len(seq_ids)={n_seq} exceeds n_seq_max={self._n_seq_max}"
             )
-        self.p.token[n] = id
-        self.p.pos[n] = pos
-        self.p.n_seq_id[n] = <int32_t>n_seq
+        self._token[n] = id
+        self._pos[n] = pos
+        self._n_seq_id[n] = <int32_t>n_seq
         for i in range(n_seq):
-            self.p.seq_id[n][i] = <llama.llama_seq_id>seq_ids[i]
-        self.p.logits[n] = logits
-        self.p.n_tokens += 1
+            self._seq_id[n * self._n_seq_max + i] = <llama.llama_seq_id>seq_ids[i]
+        self._logits[n] = logits
+        self._count += 1
 
     def clear(self):
         """Clear the batch, resetting n_tokens to 0."""
-        self.p.n_tokens = 0
+        self._count = 0
 
     def set_batch(self, batch: Sequence[int], n_past: int, logits_all: bool):
         cdef int n_tokens = len(batch)
@@ -858,27 +891,26 @@ cdef class LlamaBatch:
                 f"len(batch)={n_tokens} exceeds capacity={self._n_tokens}"
             )
 
-        self.p.n_tokens = n_tokens
+        self._count = n_tokens
 
-        # Optimized batch setup loop - core operations can run without GIL
         with nogil:
             for i in range(n_tokens):
-                self.p.pos[i] = past_pos + i
-                self.p.seq_id[i][0] = 0
-                self.p.n_seq_id[i] = 1
-                self.p.logits[i] = logits_flag
+                self._pos[i] = past_pos + i
+                self._seq_id[i * self._n_seq_max] = 0
+                self._n_seq_id[i] = 1
+                self._logits[i] = logits_flag
 
         # Set tokens (requires GIL for Python sequence access)
         for i in range(n_tokens):
-            self.p.token[i] = batch[i]
+            self._token[i] = batch[i]
 
         # Ensure last token generates logits
         if n_tokens > 0:
-            self.p.logits[n_tokens - 1] = True
+            self._logits[n_tokens - 1] = True
 
     def add_sequence(self, batch: Sequence[int], seq_id: int, logits_all: bool):
         cdef int n_tokens = len(batch)
-        cdef int n_tokens0 = self.p.n_tokens
+        cdef int n_tokens0 = self._count
         cdef int i, j
         cdef int seq_id_val = seq_id
         cdef bint logits_flag = logits_all
@@ -890,32 +922,29 @@ cdef class LlamaBatch:
                 f"exceeds capacity={self._n_tokens}"
             )
 
-        self.p.n_tokens += n_tokens
+        self._count += n_tokens
 
-        # Optimized sequence addition loop - core operations can run without GIL
         with nogil:
             for i in range(n_tokens):
                 j = n_tokens0 + i
-                self.p.pos[j] = i
-                self.p.seq_id[j][0] = seq_id_val
-                self.p.n_seq_id[j] = 1
-                self.p.logits[j] = logits_flag
+                self._pos[j] = i
+                self._seq_id[j * self._n_seq_max] = seq_id_val
+                self._n_seq_id[j] = 1
+                self._logits[j] = logits_flag
 
         # Set tokens (requires GIL for Python sequence access)
         for i in range(n_tokens):
             j = n_tokens0 + i
-            self.p.token[j] = batch[i]
+            self._token[j] = batch[i]
 
         # Ensure last token generates logits
         if n_tokens0 + n_tokens > 0:
-            self.p.logits[n_tokens0 + n_tokens - 1] = True
+            self._logits[n_tokens0 + n_tokens - 1] = True
 
     def set_last_logits_to_true(self):
-        if self.p.n_tokens <= 0:
+        if self._count <= 0:
             return
-        # Simple operation can run without GIL
-        with nogil:
-            self.p.logits[self.p.n_tokens - 1] = True
+        self._logits[self._count - 1] = True
 
 
 cdef const float[::1] _as_float_view(object data):
@@ -1092,57 +1121,6 @@ cdef class LlamaBatchExt:
         self._set_pos(idx, LlamaBatchExt._positions(pos, n))
 
 
-cdef class LlamaModelKvOverride:
-    cdef llama.llama_model_kv_override * ptr
-    cdef bint owner
-
-    def __cinit__(self):
-        self.ptr = NULL
-        self.owner = False
-
-    def __dealloc__(self):
-        # De-allocate if not null and flag is set
-        if self.ptr is not NULL and self.owner is True:
-            free(self.ptr)
-            self.ptr = NULL
-
-    def __init__(self):
-        # Prevent accidental instantiation from normal Python code
-        # since we cannot pass a struct pointer into a Python constructor.
-        raise TypeError("This class cannot be instantiated directly.")
-
-    @staticmethod
-    cdef LlamaModelKvOverride from_ptr(llama.llama_model_kv_override *ptr, bint owner=False):
-        cdef LlamaModelKvOverride wrapper = LlamaModelKvOverride.__new__(LlamaModelKvOverride)
-        wrapper.ptr = ptr
-        wrapper.owner = owner
-        return wrapper
-
-    @property
-    def tag(self) -> llama.llama_model_kv_override_type:
-        return self.ptr.tag
-
-    @property
-    def key(self) -> str:
-        return self.ptr.key.decode()
-
-    @property
-    def val_i64(self) -> int:
-        return self.ptr.val_i64
-
-    @property
-    def val_f64(self) -> float:
-        return self.ptr.val_f64
-
-    @property
-    def val_bool(self) -> bool:
-        return <bint>self.ptr.val_bool
-
-    @property
-    def val_str(self) -> str:
-        return self.ptr.val_str.decode()
-
-
 cdef class LlamaModelTensorBuftOverride:
     cdef llama.llama_model_tensor_buft_override * ptr
 
@@ -1159,10 +1137,59 @@ cdef class LlamaModelTensorBuftOverride:
 
 
 
+cdef class _KvOverrides:
+    """Key-terminated ``llama_model_kv_override`` array built from a dict of metadata key to value."""
+    cdef llama.llama_model_kv_override * ptr
+    cdef readonly dict values
+
+    def __cinit__(self):
+        self.ptr = NULL
+
+    def __init__(self, value):
+        if not isinstance(value, dict):
+            raise TypeError(f"kv_overrides must be a dict of metadata key to value, got {type(value).__name__}")
+        # calloc zeroes the extra last entry, whose empty key terminates the list
+        self.ptr = <llama.llama_model_kv_override *>calloc(len(value) + 1, sizeof(llama.llama_model_kv_override))
+        if self.ptr is NULL:
+            raise MemoryError("cannot allocate kv_overrides")
+        cdef bytes b
+        cdef size_t i = 0
+        for key, v in value.items():
+            if not isinstance(key, str) or not key:
+                raise TypeError(f"kv_overrides keys must be non-empty strings, got {key!r}")
+            b = key.encode("utf-8")
+            if len(b) > 127:
+                raise ValueError(f"kv_overrides key longer than 127 bytes: {key!r}")
+            memcpy(self.ptr[i].key, <const char *>b, len(b))
+            if isinstance(v, bool):  # before int: bool is an int subclass
+                self.ptr[i].tag = llama.LLAMA_KV_OVERRIDE_TYPE_BOOL
+                self.ptr[i].val_bool = v
+            elif isinstance(v, int):
+                self.ptr[i].tag = llama.LLAMA_KV_OVERRIDE_TYPE_INT
+                self.ptr[i].val_i64 = v
+            elif isinstance(v, float):
+                self.ptr[i].tag = llama.LLAMA_KV_OVERRIDE_TYPE_FLOAT
+                self.ptr[i].val_f64 = v
+            elif isinstance(v, str):
+                b = v.encode("utf-8")
+                if len(b) > 127:
+                    raise ValueError(f"kv_overrides value for {key!r} longer than 127 bytes")
+                self.ptr[i].tag = llama.LLAMA_KV_OVERRIDE_TYPE_STR
+                memcpy(self.ptr[i].val_str, <const char *>b, len(b))
+            else:
+                raise TypeError(f"kv_overrides value for {key!r} must be bool, int, float or str, got {type(v).__name__}")
+            i += 1
+        self.values = dict(value)
+
+    def __dealloc__(self):
+        free(self.ptr)
+
+
 cdef class LlamaModelParams:
     cdef llama.llama_model_params p
     cdef object _progress_callback  # prevent garbage collection of Python callback
     cdef float * _tensor_split      # owned buffer for tensor_split values
+    cdef _KvOverrides _kv_overrides  # p.kv_overrides points into this
 
     def __init__(self):
         self.p = llama.llama_model_default_params()
@@ -1336,11 +1363,20 @@ cdef class LlamaModelParams:
             self.p.progress_callback_user_data = <void*>py_progress_callback
 
     @property
-    def kv_overrides(self) -> list[LlamaModelKvOverride]:
-        """override key-value pairs of the model meta data
+    def kv_overrides(self):
+        """Model metadata overrides applied at load: dict of key to bool, int, float or str, or None.
 
-        const llama_model_kv_override * kv_overrides
+        Keys and string values are limited to 127 bytes.
         """
+        return None if self._kv_overrides is None else dict(self._kv_overrides.values)
+
+    @kv_overrides.setter
+    def kv_overrides(self, value):
+        self._kv_overrides = None if value is None else _KvOverrides(value)
+        if self._kv_overrides is None:
+            self.p.kv_overrides = NULL
+        else:
+            self.p.kv_overrides = self._kv_overrides.ptr
 
 
 
@@ -1732,17 +1768,84 @@ cdef class LlamaContextParams:
     # void *              abort_callback_data;
 
 
+cdef class _ImatrixArray:
+    """NULL-terminated ``llama_model_imatrix_data`` array built from a dict of tensor name to floats."""
+    cdef llama.llama_model_imatrix_data * ptr
+    cdef list _keep   # name bytes and float arrays the entries point into
+    cdef readonly dict values
+
+    def __cinit__(self):
+        self.ptr = NULL
+
+    def __init__(self, value, str what):
+        if not isinstance(value, dict):
+            raise TypeError(f"{what} must be a dict of tensor name to floats, got {type(value).__name__}")
+        cdef dict values = {}
+        for name, data in value.items():
+            if not isinstance(name, str) or not name:
+                raise TypeError(f"{what} keys must be non-empty tensor names, got {name!r}")
+            values[name] = array.array("f", data)
+        # calloc zeroes the extra last entry, which terminates the list
+        self.ptr = <llama.llama_model_imatrix_data *>calloc(len(values) + 1, sizeof(llama.llama_model_imatrix_data))
+        if self.ptr is NULL:
+            raise MemoryError(f"cannot allocate {what} entries")
+        self._keep = []
+        cdef const float[::1] view
+        cdef bytes name_b
+        cdef size_t i = 0
+        for name, arr in values.items():
+            name_b = name.encode("utf-8")
+            self._keep.append(name_b)
+            self._keep.append(arr)
+            view = arr
+            self.ptr[i].name = name_b
+            self.ptr[i].data = &view[0] if view.shape[0] else NULL
+            self.ptr[i].size = view.shape[0]
+            i += 1
+        self.values = values
+
+    def __dealloc__(self):
+        free(self.ptr)
+
+
 cdef class LlamaModelQuantizeParams:
     cdef llama.llama_model_quantize_params p
+    cdef object _abort_callback
+    # p.imatrix / p.activations / p.statistics / p.stats_schema point into these
+    cdef _ImatrixArray _imatrix
+    cdef _ImatrixArray _activations
+    cdef _ImatrixArray _statistics
+    cdef const char ** _schema_ptrs
+    cdef list _schema
+    cdef _KvOverrides _kv_overrides  # p.kv_overrides points into this
+
+    def __cinit__(self):
+        self._schema_ptrs = NULL
 
     def __init__(self):
         self.p = llama.llama_model_quantize_default_params()
+
+    def __dealloc__(self):
+        free(self._schema_ptrs)
 
     @staticmethod
     cdef LlamaModelQuantizeParams from_instance(llama.llama_model_quantize_params params):
         cdef LlamaModelQuantizeParams wrapper = LlamaModelQuantizeParams.__new__(LlamaModelQuantizeParams)
         wrapper.p = params
+        # the source's buffers are not ours to keep alive
+        wrapper.p.imatrix = NULL
+        wrapper.p.activations = NULL
+        wrapper.p.statistics = NULL
+        wrapper.p.stats_schema = NULL
+        wrapper.p.kv_overrides = NULL
         return wrapper
+
+    cdef _ImatrixArray _entries(self, value, str what):
+        return None if value is None else _ImatrixArray(value, what)
+
+    @staticmethod
+    cdef dict _as_dict(_ImatrixArray arr):
+        return None if arr is None else {k: list(v) for k, v in arr.values.items()}
 
     @property
     def nthread(self) -> int:
@@ -1838,12 +1941,138 @@ cdef class LlamaModelQuantizeParams:
         self.p.dry_run = value
 
     @property
-    def imatrix(self) -> None:
-        """pointer to importance matrix data"""
+    def imatrix(self):
+        """Importance matrix: dict of tensor name to its per-column values, or None.
+
+        Required by :attr:`target_bpw` and :attr:`target_size`. The values are
+        copied; upstream rejects non-finite ones. :meth:`load_imatrix` fills it
+        from ``llama-imatrix`` output.
+        """
+        return LlamaModelQuantizeParams._as_dict(self._imatrix)
+
+    @imatrix.setter
+    def imatrix(self, value):
+        self._imatrix = self._entries(value, "imatrix")
+        if self._imatrix is None:
+            self.p.imatrix = NULL
+        else:
+            self.p.imatrix = self._imatrix.ptr
 
     @property
-    def kv_overrides(self) -> None:
-        """pointer to kv overrides"""
+    def activations(self):
+        """Mean activations per tensor (dict of name to floats), or None; used by the target-bpw search."""
+        return LlamaModelQuantizeParams._as_dict(self._activations)
+
+    @activations.setter
+    def activations(self, value):
+        self._activations = self._entries(value, "activations")
+        if self._activations is None:
+            self.p.activations = NULL
+        else:
+            self.p.activations = self._activations.ptr
+
+    @property
+    def statistics(self):
+        """Per-tensor statistics (dict of name to floats, laid out by :attr:`stats_schema`), or None."""
+        return LlamaModelQuantizeParams._as_dict(self._statistics)
+
+    @statistics.setter
+    def statistics(self, value):
+        self._statistics = self._entries(value, "statistics")
+        if self._statistics is None:
+            self.p.statistics = NULL
+        else:
+            self.p.statistics = self._statistics.ptr
+
+    @property
+    def stats_schema(self):
+        """Names of the columns of each :attr:`statistics` entry, or None."""
+        return None if self._schema is None else [b.decode("utf-8") for b in self._schema]
+
+    @stats_schema.setter
+    def stats_schema(self, value):
+        if value is None:
+            free(self._schema_ptrs)
+            self._schema_ptrs = NULL
+            self._schema = None
+            self.p.stats_schema = NULL
+            return
+        cdef list names = [str(v).encode("utf-8") for v in value]
+        cdef const char ** ptrs = <const char **>calloc(len(names) + 1, sizeof(const char *))
+        if ptrs is NULL:
+            raise MemoryError("cannot allocate stats_schema")
+        cdef size_t i
+        for i in range(len(names)):
+            ptrs[i] = <bytes>names[i]
+        free(self._schema_ptrs)
+        self._schema_ptrs = ptrs
+        self._schema = names
+        self.p.stats_schema = ptrs
+
+    def load_imatrix(self, path):
+        """Load ``llama-imatrix`` output (GGUF or legacy) into :attr:`imatrix`, :attr:`activations`,
+        :attr:`statistics` and :attr:`stats_schema`, and record the file's ``quantize.imatrix.*``
+        keys in :attr:`kv_overrides`, as ``llama-quantize`` does. Returns the
+        :class:`~cyllama.llama.imatrix.Imatrix`.
+        """
+        import os
+        from .imatrix import load_imatrix
+        im = load_imatrix(path)
+
+        def name(p):
+            return os.path.basename(os.fspath(p)).encode("utf-8")[:127].decode("utf-8", "ignore")
+
+        meta = {"quantize.imatrix.file": name(path)}
+        if im.datasets:
+            meta["quantize.imatrix.dataset"] = name(im.datasets[0])
+        meta["quantize.imatrix.entries_count"] = len(im.values)
+        if im.chunk_count > 0:
+            meta["quantize.imatrix.chunks_count"] = im.chunk_count
+        kept = {k: v for k, v in (self.kv_overrides or {}).items() if not k.startswith("quantize.imatrix.")}
+        self.kv_overrides = {**kept, **meta}
+        self.imatrix = im.values
+        self.activations = im.activations or None
+        if im.statistics:
+            self.statistics = im.statistics
+            self.stats_schema = im.stats_schema
+        else:
+            self.statistics = None
+            self.stats_schema = None
+        return im
+
+    @property
+    def target_bpw(self) -> float:
+        """Target bits per weight for an automatic per-tensor type mix; -1 disables. Requires :attr:`imatrix`."""
+        return self.p.target_bpw
+
+    @target_bpw.setter
+    def target_bpw(self, float value):
+        self.p.target_bpw = value
+
+    @property
+    def target_size(self) -> int:
+        """Target file size in bytes, instead of :attr:`target_bpw`; -1 disables. Requires :attr:`imatrix`."""
+        return self.p.target_size
+
+    @target_size.setter
+    def target_size(self, int64_t value):
+        self.p.target_size = value
+
+    @property
+    def kv_overrides(self):
+        """Metadata written to the output: dict of key to bool, int, float or str, or None.
+
+        Keys and string values are limited to 127 bytes. Upstream writes ints as uint32.
+        """
+        return None if self._kv_overrides is None else dict(self._kv_overrides.values)
+
+    @kv_overrides.setter
+    def kv_overrides(self, value):
+        self._kv_overrides = None if value is None else _KvOverrides(value)
+        if self._kv_overrides is None:
+            self.p.kv_overrides = NULL
+        else:
+            self.p.kv_overrides = self._kv_overrides.ptr
 
     @property
     def tt_overrides(self) -> None:
@@ -1857,6 +2086,18 @@ cdef class LlamaModelQuantizeParams:
     @max_buf_size.setter
     def max_buf_size(self, value: int):
         self.p.max_buf_size = value
+
+    @property
+    def abort_callback(self):
+        """Callable polled between tensors; returning True stops :func:`model_quantize`. None disables it."""
+        return self._abort_callback
+
+    @abort_callback.setter
+    def abort_callback(self, value):
+        if value is not None and not callable(value):
+            raise TypeError(f"abort_callback must be callable or None, got {type(value).__name__}")
+        # model_quantize installs the C trampoline; the struct never holds this object
+        self._abort_callback = value
 
 
 cdef class LlamaLogitBias:
@@ -2608,8 +2849,9 @@ cdef class LlamaModel:
             self._cached_n_embd = llama.llama_model_n_embd(self.ptr)
             self._cached_n_embd_inp = llama.llama_model_n_embd_inp(self.ptr)
             self._cached_n_layer = llama.llama_model_n_layer(self.ptr)
-            self._cached_n_head = llama.llama_model_n_head(self.ptr)
-            self._cached_n_head_kv = llama.llama_model_n_head_kv(self.ptr)
+            # the head counts are per-layer; upstream aborts on a model with no layers (vocab_only)
+            self._cached_n_head = llama.llama_model_n_head(self.ptr) if self._cached_n_layer > 0 else 0
+            self._cached_n_head_kv = llama.llama_model_n_head_kv(self.ptr) if self._cached_n_layer > 0 else 0
             self._cached_n_ctx_train = llama.llama_model_n_ctx_train(self.ptr)
             self._cached_n_params = llama.llama_model_n_params(self.ptr)
             self._cached_size = llama.llama_model_size(self.ptr)
@@ -2647,6 +2889,12 @@ cdef class LlamaModel:
         if self._cache_initialized:
             return self._cached_n_layer
         return llama.llama_model_n_layer(self.ptr)
+
+    @property
+    def dflash_variant(self) -> int:
+        """DFlash head of a draft model (``LLAMA_DFLASH_VARIANT_*``); ``LLAMA_DFLASH_VARIANT_NONE`` otherwise."""
+        self._check_open()
+        return llama.llama_model_dflash_variant(self.ptr)
 
     @property
     def n_layer_nextn(self) -> int:
@@ -2875,6 +3123,25 @@ cdef class LlamaModel:
         """Get the number of metadata key/value pairs"""
         self._check_open()
         return llama.llama_model_meta_count(self.ptr)
+
+    def meta_arr_str(self, str key):
+        """String-array metadata ``key`` as a list, or None if the model has no such array.
+
+        Upstream supports only ``tokenizer.tts_dicts`` and ``tokenizer.tts_dict.*``.
+        """
+        self._check_open()
+        cdef bytes key_bytes = key.encode("utf-8")
+        cdef const char * key_c = key_bytes
+        cdef int32_t n = llama.llama_model_meta_arr_n(self.ptr, key_c)
+        cdef int32_t i
+        cdef const char * val
+        if n < 0:
+            return None
+        out = []
+        for i in range(n):
+            val = llama.llama_model_meta_arr_str(self.ptr, key_c, i)
+            out.append(val.decode("utf-8", errors="replace") if val is not NULL else "")
+        return out
 
     def meta_key_by_index(self, int index) -> str:
         """Get metadata key name by index. Grows the buffer on demand."""
@@ -3137,6 +3404,8 @@ cdef class LlamaContext:
     # only the raw chain pointer, so these wrappers must outlive self.ptr.
     cdef object _backend_samplers
     cdef object _ctx_other
+    # Reused by decode()/encode() for LlamaBatch input; freed before the context.
+    cdef llama.llama_batch_ext * _batch_ext
     # Non-blocking guard for the GIL-released calls and close(); readonly so tests can hold it.
     cdef readonly object _busy_lock
     cdef LlamaModel _pinned  # model pinned by the call holding _busy_lock
@@ -3309,6 +3578,7 @@ cdef class LlamaContext:
         self.model._contexts.add(self)
 
     def __dealloc__(self):
+        self._free_batch_ext()
         if self.ptr is not NULL and self.owner is True:
             llama.llama_free(self.ptr)
             self.ptr = NULL
@@ -3329,9 +3599,15 @@ cdef class LlamaContext:
         """
         if self.ptr is not NULL and self.owner is True:
             self._check_idle()
+            self._free_batch_ext()
             llama.llama_free(self.ptr)
             self.ptr = NULL
             self._release_backend_samplers()
+
+    cdef void _free_batch_ext(self) noexcept:
+        if self._batch_ext is not NULL:
+            llama.llama_batch_ext_free(self._batch_ext)
+            self._batch_ext = NULL
 
     cdef void _release_backend_samplers(self):
         # the dict may already be cleared if the GC broke a cycle through self
@@ -3928,7 +4204,34 @@ cdef class LlamaContext:
     cdef int _check_batch_size(self, LlamaBatch batch, bint encoder) except -1:
         if batch._closed:
             raise RuntimeError("LlamaBatch is closed")
-        return self._check_n_tokens(batch.p.n_tokens, encoder)
+        return self._check_n_tokens(batch._count, encoder)
+
+    cdef int32_t _process_batch(self, LlamaBatch batch, llama.llama_process_type c_type) except? -100:
+        """Copy ``batch`` into the context's reused llama_batch_ext and run llama_process."""
+        cdef llama.llama_context * ctx_ptr = self.ptr
+        cdef llama.llama_batch_ext * ext
+        cdef int32_t rc, res
+        self._enter()
+        try:
+            if self._batch_ext is NULL:
+                self._batch_ext = llama.llama_batch_ext_init(ctx_ptr)
+                if self._batch_ext is NULL:
+                    raise MemoryError("llama_batch_ext_init returned NULL")
+            ext = self._batch_ext
+            rc = batch._fill_ext(ext)
+            if rc == -1:
+                raise ValueError(f"batch of {batch._count} tokens exceeds the context's n_batch")
+            if rc == -2:
+                raise ValueError("batch holds an invalid token id")
+            if rc == -3:
+                raise ValueError(f"batch holds a seq_id outside [0, {llama.llama_n_seq_max(ctx_ptr)})")
+            if rc == -4:
+                raise ValueError("batch holds a token with no seq_id")
+            with nogil:
+                res = llama.llama_process(ctx_ptr, c_type, ext)
+        finally:
+            self._release()
+        return res
 
     cdef int _check_n_tokens(self, int n, bint encoder) except -1:
         # llama_encode / llama_decode GGML_ASSERT these limits, which aborts the process.
@@ -3957,33 +4260,26 @@ cdef class LlamaContext:
         Stores the encoder output internally for later use by the decoder cross-attention layers.
 
         Raises:
-            ValueError: the batch holds more tokens than n_ubatch.
+            ValueError: the batch holds more tokens than n_ubatch, or an invalid token id or seq_id.
             InterruptedError: aborted by abort_callback (return code 2).
             RuntimeError: any other non-zero return code.
         """
         self._check_open()
         self._check_batch_size(batch, True)
-        cdef llama.llama_context * ctx_ptr = self.ptr
-        cdef llama.llama_batch c_batch = batch.p
-        cdef int32_t res
-        self._enter()
-        try:
-            with nogil:
-                res = llama.llama_encode(ctx_ptr, c_batch)
-        finally:
-            self._release()
+        cdef int32_t res = self._process_batch(batch, llama.LLAMA_PROCESS_TYPE_ENCODE)
         # A positive code is a failure too: 2 means the compute was aborted, and
         # the output buffer then holds whatever it held before.
         if res == 2:
-            raise InterruptedError("llama_encode aborted by abort_callback")
+            raise InterruptedError("encode aborted by abort_callback")
         if res != 0:
-            raise RuntimeError(f"llama_encode failed with code {res}")
+            raise RuntimeError(f"encode failed with code {res}")
 
     def decode(self, LlamaBatch batch not None) -> int:
-        """Run llama_decode on a batch.
+        """Decode a batch through ``llama_process``.
 
-        Raises ValueError, before calling llama_decode, if the batch holds more
-        tokens than n_batch, or than n_ubatch when attention is non-causal.
+        Raises ValueError, before decoding, if the batch holds more tokens than
+        n_batch (or than n_ubatch when attention is non-causal), an invalid
+        token id, or a seq_id outside [0, n_seq_max).
 
         Return codes mirror the upstream contract (see llama.h):
           0 - success
@@ -3998,15 +4294,7 @@ cdef class LlamaContext:
         """
         self._check_open()
         self._check_batch_size(batch, False)
-        cdef llama.llama_context * ctx_ptr = self.ptr
-        cdef llama.llama_batch c_batch = batch.p
-        cdef int32_t res
-        self._enter()
-        try:
-            with nogil:
-                res = llama.llama_decode(ctx_ptr, c_batch)
-        finally:
-            self._release()
+        cdef int32_t res = self._process_batch(batch, llama.LLAMA_PROCESS_TYPE_DECODE)
 
         self.n_tokens = batch.n_tokens
 
@@ -4016,11 +4304,11 @@ cdef class LlamaContext:
                 "(try reducing the size of the batch or increase the context)"
             )
         if res == 2:
-            raise InterruptedError("llama_decode aborted by abort_callback")
+            raise InterruptedError("decode aborted by abort_callback")
         if res == -1:
-            raise ValueError("llama_decode rejected invalid input batch")
+            raise ValueError("decode rejected invalid input batch")
         if res < 0:
-            raise RuntimeError(f"llama_decode failed with code {res}")
+            raise RuntimeError(f"decode failed with code {res}")
 
         return res
 
@@ -5641,7 +5929,8 @@ def model_quantize(fname_inp: str, fname_out: str,
     tensor-type overrides (defaults to
     :c:func:`llama_model_quantize_default_params`).
 
-    Raises ``RuntimeError`` if the underlying call returns non-zero
+    Raises ``InterruptedError`` if ``params.abort_callback`` returned True,
+    and ``RuntimeError`` if the underlying call otherwise returns non-zero
     (the upstream symbol returns 0 on success and a non-zero error code
     otherwise; the specific code is included in the message).
     """
@@ -5652,8 +5941,23 @@ def model_quantize(fname_inp: str, fname_out: str,
     cdef const char * out_c = out_bytes
     cdef llama.llama_model_quantize_params c_params = _params.p
     cdef uint32_t rc
+    user_abort = _params._abort_callback
+    aborted = []
+
+    def poll():
+        if user_abort():
+            aborted.append(True)
+            return True
+        return False
+
+    if user_abort is not None:
+        # `poll` stays referenced by this frame for the whole call
+        c_params.abort_callback = <ggml.ggml_abort_callback>&abort_callback
+        c_params.abort_callback_data = <void *>poll
     with nogil:
         rc = llama.llama_model_quantize(inp_c, out_c, &c_params)
+    if aborted:
+        raise InterruptedError(f"llama_model_quantize aborted by abort_callback (output={fname_out!r})")
     if rc != 0:
         raise RuntimeError(
             f"llama_model_quantize failed with code {rc} "
@@ -5668,35 +5972,9 @@ def llama_detach_threadpool(LlamaContext ctx not None):
     ctx.detach_threadpool()
 
 def llama_batch_get_one(list[int] tokens, int n_past = 0) -> LlamaBatch:
-    """Create a batch using the proper batch API with optimized token handling and memory pooling"""
-    cdef int32_t n_tokens = <int32_t>len(tokens)
-    cdef int i
-
-    # OLD WAY
-    # Create a proper batch using the new API
-    # batch = LlamaBatch(n_tokens=n_tokens, embd=0, n_seq_max=1)
-
-    # Get batch from memory pool for better performance
-    batch = _global_batch_pool.get_batch(n_tokens, 0, 1)
-
-    # Optimized batch creation - set up structure efficiently
-    batch.p.n_tokens = n_tokens
-
-    # Fast setup of positions, sequence IDs, and logits without GIL
-    with nogil:
-        for i in range(n_tokens):
-            batch.p.pos[i] = n_past + i
-            batch.p.seq_id[i][0] = 0
-            batch.p.n_seq_id[i] = 1
-            batch.p.logits[i] = False  # Default to False for all tokens
-        # Last token should generate logits
-        if n_tokens > 0:
-            batch.p.logits[n_tokens - 1] = True
-
-    # Set tokens (requires GIL for Python list access)
-    for i in range(n_tokens):
-        batch.p.token[i] = tokens[i]
-
+    """Pooled batch of ``tokens`` on seq 0 at positions ``n_past...``; only the last token outputs logits."""
+    cdef LlamaBatch batch = _global_batch_pool.get_batch(len(tokens), 0, 1)
+    batch.set_batch(tokens, n_past, False)
     return batch
 
 def llama_backend_free():

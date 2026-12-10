@@ -88,6 +88,12 @@ A skipped patch was silent then, so this surfaced as nothing at all; a
 non-matching patch now fails the build. It was removed
 once whisper.cpp `v1.9.4`, the last tree on the old shape, adopted the new one.
 
+Rebased for llama.cpp `b12977`, which inserted `MTLGPUFamilyApple10_GGML` next
+to `MTLLanguageVersion4_0_GGML` (ggml-org/llama.cpp#33272, tensor-API detection
+by GPU family instead of chip name). The hunk that marked that constant unused is
+gone; a `(void)` reference replaces it. A context-only rebase would have broken
+the patch on whisper.cpp `v1.9.5`, which lacks the new line.
+
 ### `stable-diffusion.cpp-graph-view-unexported.patch`
 
 **Target:** `src/core/ggml_compat.cpp` (stable-diffusion.cpp `master-1094-3bad892`, shared ggml)

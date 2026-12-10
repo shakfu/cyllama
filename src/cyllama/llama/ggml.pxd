@@ -210,6 +210,10 @@ cdef extern from "ggml.h":
 
         GGML_OP_GLU
 
+        GGML_OP_SLEEP
+
+        GGML_OP_SIGMOID_BACK
+
         GGML_OP_COUNT
 
     cdef enum ggml_unary_op:

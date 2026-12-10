@@ -1015,6 +1015,8 @@ params.n_gpu_layers = -1
 params.load_mode = LLAMA_LOAD_MODE_MMAP
 # lazy_mode: LLAMA_LAZY_MODE_OFF / _AUTO (default) / _ON -- on-demand row reads
 # for tensors the arch marks; requires mmap
+# override metadata at load: bool, int, float or str values
+params.kv_overrides = {"llama.context_length": 4096}
 
 model = LlamaModel("models/llama.gguf", params)
 
@@ -1288,6 +1290,30 @@ model = LlamaModel.from_user(metadata, fill)
 ```
 
 `tests/synthetic_models.py` builds tiny random-weight models this way, e.g. `synthetic_model("qwen2vl")` for M-RoPE tests.
+
+---
+
+### Quantization
+
+`model_quantize` writes a quantized copy of a GGUF model, as `llama-quantize` does.
+
+```python
+from cyllama.llama.llama_cpp import LlamaModelQuantizeParams, model_quantize
+
+params = LlamaModelQuantizeParams()
+params.ftype = 15                      # LLAMA_FTYPE_MOSTLY_Q4_K_M
+params.load_imatrix("imatrix.gguf")    # llama-imatrix output, GGUF or legacy .dat
+params.target_bpw = 4.5                # optional; or target_size in bytes; both need an imatrix
+params.kv_overrides = {"general.name": "my-model-q4"}  # metadata written to the output
+params.abort_callback = lambda: False  # return True to cancel
+model_quantize("model-f16.gguf", "model-q4.gguf", params)
+```
+
+- `load_imatrix` sets `imatrix`, `activations`, `statistics` and `stats_schema`, and records the `quantize.imatrix.*` keys that `llama-quantize` writes. Each field is also settable as a dict of tensor name to floats.
+- `cyllama.llama.imatrix.load_imatrix(path)` returns the normalized data, to inspect or filter before setting it.
+- `kv_overrides` values are bool, int, float or str; keys and strings are limited to 127 bytes. Upstream writes ints as uint32.
+- `model_quantize` raises `InterruptedError` on abort and `RuntimeError` on failure.
+- `make llama-quantize` builds upstream `llama-imatrix` and `llama-quantize` from the same llama.cpp tree, then checks that `model_quantize` writes a byte-identical file.
 
 ---
 

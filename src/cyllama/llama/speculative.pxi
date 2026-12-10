@@ -174,7 +174,8 @@ cdef class Speculative:
             return False
 
         cdef llama.llama_memory_t mem
-        cdef llama.llama_batch batch
+        cdef llama.llama_batch_ext * batch = NULL
+        cdef llama.llama_pos p
         cdef int rc
         cdef bint can_rm = False
         try:
@@ -183,22 +184,16 @@ cdef class Speculative:
                 return False
 
             # Test: decode 2 dummy tokens, then try partial removal
-            batch = llama.llama_batch_init(2, 0, 1)
-            batch.n_tokens = 2
-            batch.token[0] = 0
-            batch.token[1] = 0
-            batch.pos[0] = 0
-            batch.pos[1] = 1
-            batch.n_seq_id[0] = 1
-            batch.n_seq_id[1] = 1
-            batch.seq_id[0][0] = 0
-            batch.seq_id[1][0] = 0
-            batch.logits[0] = False
-            batch.logits[1] = False
+            batch = llama.llama_batch_ext_init(scratch)
+            if batch is NULL:
+                return False
+            for p in range(2):
+                rc = llama.llama_batch_ext_add_token(batch, 0, 0)
+                if rc < 0:
+                    return False
+                llama.llama_batch_ext_set_pos(batch, rc, &p)
 
-            rc = llama.llama_decode(scratch, batch)
-            llama.llama_batch_free(batch)
-
+            rc = llama.llama_process(scratch, llama.LLAMA_PROCESS_TYPE_DECODE, batch)
             if rc != 0:
                 return False
 
@@ -207,6 +202,8 @@ cdef class Speculative:
             llama.llama_synchronize(scratch)
             return can_rm
         finally:
+            if batch is not NULL:
+                llama.llama_batch_ext_free(batch)
             llama.llama_free(scratch)
 
     def begin(self, list prompt_tokens):
@@ -329,33 +326,24 @@ cdef class Speculative:
     cdef _decode_draft(self, list tokens, int pos0, bint last_logits, str stage):
         """Decode ``tokens`` on seq 0 of the draft context from position ``pos0``.
 
-        Chunked by the draft context's n_batch, which llama_decode asserts.
+        Chunked by the draft context's n_batch, the most a batch can hold.
         """
         cdef int n = len(tokens)
         cdef int step = <int>llama.llama_n_batch(self.ctx_dft.ptr)
         cdef int start, m, i
         cdef int32_t rc
-        cdef llama.llama_batch batch = llama.llama_batch_init(min(n, step), 0, 1)
+        cdef LlamaBatch batch = LlamaBatch(n_tokens=min(n, step), n_seq_max=1)
         try:
             for start in range(0, n, step):
                 m = min(step, n - start)
-                batch.n_tokens = m
+                batch.clear()
                 for i in range(m):
-                    batch.token[i] = <llama.llama_token>tokens[start + i]
-                    batch.pos[i] = <llama.llama_pos>(pos0 + start + i)
-                    batch.n_seq_id[i] = 1
-                    batch.seq_id[i][0] = 0
-                    batch.logits[i] = last_logits and start + i == n - 1
-                self.ctx_dft._enter()
-                try:
-                    with nogil:
-                        rc = llama.llama_decode(self.ctx_dft.ptr, batch)
-                finally:
-                    self.ctx_dft._release()
+                    batch.add(tokens[start + i], pos0 + start + i, [0], last_logits and start + i == n - 1)
+                rc = self.ctx_dft._process_batch(batch, llama.LLAMA_PROCESS_TYPE_DECODE)
                 if rc != 0:
-                    raise RuntimeError(f"speculative draft {stage} decode failed (llama_decode rc={rc})")
+                    raise RuntimeError(f"speculative draft {stage} decode failed (llama_process rc={rc})")
         finally:
-            llama.llama_batch_free(batch)
+            batch.close()
 
     def accept(self, int n_accepted):
         """Inform the speculative decoder that n_accepted tokens were accepted.

@@ -72,6 +72,16 @@ CASES = [
         "pxd_stop": r"\n[ \t]*\n",
     },
     {
+        "id": "llama_dflash_variant",
+        "header": LLAMA_INCLUDE / "llama.h",
+        "pxd": PXD_DIR / "llama.pxd",
+        "header_open": r"enum\s+llama_dflash_variant\s*\{",
+        "pxd_open": r"cdef\s+enum\s+llama_dflash_variant\s*:",
+        "prefix": "LLAMA_DFLASH_VARIANT_",
+        "header_stop": r"\}",
+        "pxd_stop": r"\n[ \t]*\n",
+    },
+    {
         "id": "llama_ftype",
         "header": LLAMA_INCLUDE / "llama.h",
         "pxd": PXD_DIR / "llama.pxd",
@@ -189,3 +199,13 @@ def test_mtmd_gen_audio_type_python_enum_covers_c_enum():
     c_values = _enum_values(body, "MTMD_GEN_AUDIO_TYPE_")
     py_values = {f"MTMD_GEN_AUDIO_TYPE_{m.name}": m.value for m in MtmdGenAudioType}
     assert py_values == c_values
+
+
+def test_dflash_variant_constants_match_c_enum():
+    """The module-level ``LLAMA_DFLASH_VARIANT_*`` constants are a hand-written cpdef copy."""
+    import cyllama.llama.llama_cpp as cy
+
+    pxd_text = _strip_pxd_comments((PXD_DIR / "llama.pxd").read_text())
+    body = _enum_body(pxd_text, r"cdef\s+enum\s+llama_dflash_variant\s*:", r"\n[ \t]*\n")
+    c_values = _enum_values(body, "LLAMA_DFLASH_VARIANT_")
+    assert {name: getattr(cy, name) for name in c_values} == c_values

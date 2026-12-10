@@ -39,6 +39,22 @@ class MtmdGenAudioType(IntEnum):
     LFM3A = MTMD_GEN_AUDIO_TYPE_LFM3A
     CHATTERBOX = MTMD_GEN_AUDIO_TYPE_CHATTERBOX
     DRAMA3 = MTMD_GEN_AUDIO_TYPE_DRAMA3
+    ZONOS3 = MTMD_GEN_AUDIO_TYPE_ZONOS3
+    YUE2 = MTMD_GEN_AUDIO_TYPE_YUE2
+    MINIMAX_MUSIC3 = MTMD_GEN_AUDIO_TYPE_MINIMAX_MUSIC3
+    FISH_S2 = MTMD_GEN_AUDIO_TYPE_FISH_S2
+    MOSHI = MTMD_GEN_AUDIO_TYPE_MOSHI
+    KOKORO = MTMD_GEN_AUDIO_TYPE_KOKORO
+    TINY_VOCA = MTMD_GEN_AUDIO_TYPE_TINY_VOCA
+    VOXCPM2 = MTMD_GEN_AUDIO_TYPE_VOXCPM2
+
+
+class MtmdMediaType(IntEnum):
+    """Media kind reported by :func:`get_media_meta`."""
+    UNKNOWN = MTMD_HELPER_MEDIA_TYPE_UNKNOWN
+    IMAGE = MTMD_HELPER_MEDIA_TYPE_IMAGE
+    AUDIO = MTMD_HELPER_MEDIA_TYPE_AUDIO
+    VIDEO = MTMD_HELPER_MEDIA_TYPE_VIDEO
 
 
 class MtmdGenAudioOutMode(IntEnum):
@@ -359,6 +375,20 @@ cdef class MtmdBitmap:
         cdef bytes id_bytes = value.encode('utf-8')
         mtmd_bitmap_set_id(self._bitmap, id_bytes)
 
+    def set_transcript(self, text: Optional[str]) -> None:
+        """Set the transcript of an audio bitmap; None clears it.
+
+        Some TTS models use it to clone a speaker reference more closely.
+        Upstream has no getter.
+        """
+        if self._bitmap is NULL:
+            raise RuntimeError("Bitmap not initialized")
+        if text is None:
+            mtmd_bitmap_set_transcript(self._bitmap, NULL)
+            return
+        cdef bytes text_bytes = text.encode('utf-8')
+        mtmd_bitmap_set_transcript(self._bitmap, text_bytes)
+
 
 cdef class MtmdInputChunk:
     """Wrapper for mtmd_input_chunk structure."""
@@ -603,12 +633,13 @@ cdef class MtmdContext:
 
     @property
     def gen_audio_info(self) -> dict:
-        """Audio generation pipeline: ``type`` (MtmdGenAudioType), ``sample_rate``, ``model_variant``, ``n_voices``."""
+        """Audio generation pipeline: ``type`` (MtmdGenAudioType), ``sample_rate``, ``n_channels``, ``model_variant``, ``n_voices``."""
         self._check_open()
         cdef mtmd_gen_audio_info inf = mtmd_gen_audio_get_info(self._ctx)
         return {
             "type": MtmdGenAudioType(inf.type),
             "sample_rate": inf.sample_rate,
+            "n_channels": inf.n_channels,
             "model_variant": inf.model_variant.decode('utf-8') if inf.model_variant is not NULL else None,
             "n_voices": inf.n_voices,
         }
@@ -624,6 +655,31 @@ cdef class MtmdContext:
             i += 1
             name = mtmd_gen_audio_voice_name(self._ctx, i)
         return names
+
+    def gen_audio_g2p(self, word: str) -> Optional[str]:
+        """Pronunciation of ``word`` from the mmproj's letter-to-sound model, phonemes separated by spaces.
+
+        Returns None if the model has no letter-to-sound model or no pronunciation for ``word``.
+        """
+        self._check_open()
+        cdef bytes word_b = word.encode('utf-8')
+        cdef size_t cap = 256
+        cdef char * buf
+        cdef int32_t n
+        while True:
+            buf = <char *>malloc(cap)
+            if buf is NULL:
+                raise MemoryError("Failed to allocate g2p buffer")
+            try:
+                n = mtmd_gen_audio_g2p(self._ctx, word_b, buf, cap)
+                if n >= 0:
+                    return buf[:n].decode('utf-8', errors='replace') if n > 0 else None
+            finally:
+                free(buf)
+            # -1: buffer too small; no size hint upstream
+            if cap >= (1 << 20):
+                raise RuntimeError(f"g2p output for {word!r} exceeds {cap} bytes")
+            cap *= 4
 
     def gen_audio_voice(self, name: str) -> MtmdBitmap:
         """Predefined voice as a bitmap, to pass as ``speaker`` to :meth:`MtmdAudioGenerator.set_input`.
@@ -671,9 +727,10 @@ cdef class MtmdContext:
     @property
     def capabilities(self) -> dict:
         """Model/mmproj capabilities: ``chat``, ``vision``, ``audio``, ``video``,
-        ``audio_stream``, ``text_gen``, ``audio_gen``, ``audio_gen_spk_ref``.
+        ``audio_stream``, ``audio_duplex``, ``text_gen``, ``audio_gen``, ``audio_gen_spk_ref``.
 
         ``video`` is also False when the build lacks MTMD_VIDEO.
+        ``audio_duplex`` means the model speaks while it listens (e.g. Hibiki).
         ``audio_gen_spk_ref`` means a speaker reference is used for voice cloning.
         """
         self._check_open()
@@ -681,7 +738,7 @@ cdef class MtmdContext:
         cdef mtmd_helper_cap c = mtmd_helper_get_capabilities(model.ptr, self._ctx)
         return {
             "chat": c.chat, "vision": c.vision, "audio": c.audio, "video": c.video,
-            "audio_stream": c.audio_stream, "text_gen": c.text_gen,
+            "audio_stream": c.audio_stream, "audio_duplex": c.audio_duplex, "text_gen": c.text_gen,
             "audio_gen": c.audio_gen, "audio_gen_spk_ref": c.audio_gen_spk_ref,
         }
 
@@ -1453,7 +1510,10 @@ cdef class MtmdAudioGenerator:
     def set_input(self, prompt: str, MtmdBitmap speaker = None,
                   lang: Optional[str] = None, int top_k = 0, float top_p = 0.0,
                   float temp = -1.0, uint32_t seed = 0xFFFFFFFF, wav: bool = True, stream: bool = False,
-                  int32_t n_past = 0, out_mode = MtmdGenAudioOutMode.AUTO) -> None:
+                  int32_t n_past = 0, out_mode = MtmdGenAudioOutMode.AUTO,
+                  speaker_text: Optional[str] = None, speed: Optional[float] = None,
+                  loudness: Optional[float] = None, cfg_scale: Optional[float] = None,
+                  flow_steps: Optional[int] = None) -> None:
         """Start a new utterance or response; discards any previous generator state.
 
         Args:
@@ -1479,9 +1539,20 @@ cdef class MtmdAudioGenerator:
                 mode with the system prompt ``Respond with interleaved text and
                 audio.``; ``AUDIO`` under another system prompt yields unintelligible
                 speech. See the LFM3-Audio-2B model card.
+            speaker_text: Transcript of ``speaker``; models such as Fish S2 and
+                Qwen3-TTS use it to clone the voice more closely.
+            speed: Speaking speed relative to the model's own pace, > 0.
+            loudness: Target loudness in LUFS, < 0.
+            cfg_scale: Classifier-free guidance scale of the audio codes, > 0.
+            flow_steps: Flow-matching ODE solver steps, in [1, 1024]; fewer is faster.
+
+        ``speed``, ``loudness``, ``cfg_scale`` and ``flow_steps`` apply only to
+        models that support them. None keeps the model default; other models
+        reject a non-default value.
 
         Raises:
-            ValueError: ``n_past`` is negative, or ``out_mode`` is set without ``n_past``.
+            ValueError: ``n_past`` is negative, ``out_mode`` is set without ``n_past``,
+                or upstream rejected a delivery setting (return code 2).
             RuntimeError: Upstream rejected the input, e.g. a continuation on a
                 pipeline other than LFM3-Audio.
         """
@@ -1494,6 +1565,7 @@ cdef class MtmdAudioGenerator:
             raise ValueError("out_mode requires n_past > 0")
         cdef bytes prompt_b = prompt.encode('utf-8')
         cdef bytes lang_b = lang.encode('utf-8') if lang else b""
+        cdef bytes speaker_text_b = speaker_text.encode('utf-8') if speaker_text else b""
         # start from upstream defaults so fields added upstream are initialized
         cdef mtmd_helper_gen_audio_inp inp = mtmd_helper_gen_audio_inp_default()
         inp.seq_id = 0
@@ -1513,6 +1585,17 @@ cdef class MtmdAudioGenerator:
         inp.stream = stream
         inp.n_past = n_past
         inp.out_mode = <mtmd_helper_gen_audio_out_mode>c_out_mode
+        # upstream reads speaker_ref_text only inside set_input
+        if speaker_text:
+            inp.speaker_ref_text = speaker_text_b
+        if speed is not None:
+            inp.speed = speed
+        if loudness is not None:
+            inp.loudness = loudness
+        if cfg_scale is not None:
+            inp.cfg_scale = cfg_scale
+        if flow_steps is not None:
+            inp.flow_steps = flow_steps
         self._h_state = NULL
         self._prompt_done = False
         cdef int32_t result
@@ -1522,9 +1605,20 @@ cdef class MtmdAudioGenerator:
                 result = mtmd_helper_gen_audio_set_input(self._gen, &inp)
         finally:
             self._release()
+        if result == 2:
+            raise ValueError(
+                "Audio generator rejected the delivery settings (speed, loudness, cfg_scale or flow_steps): "
+                "out of range, or not supported by this model"
+            )
         if result != 0:
             hint = " (only LFM3-Audio can continue a sequence)" if n_past > 0 else ""
             raise RuntimeError(f"Audio generator set_input failed with error code: {result}{hint}")
+
+    @property
+    def max_frames(self) -> int:
+        """Frame limit of the model, for a caller with none of its own; 0 means :meth:`step_gen` stops by itself."""
+        self._check_open()
+        return mtmd_helper_gen_audio_max_frames(self._gen)
 
     def next_is_text(self) -> bool:
         """True if the next :meth:`step_gen` takes a text token sampled from the backbone logits.
@@ -1660,6 +1754,35 @@ def get_default_media_marker() -> str:
     """Get the default media marker string."""
     cdef const char* marker = mtmd_default_marker()
     return marker.decode('utf-8')
+
+
+def get_media_meta(data: bytes) -> Optional[dict]:
+    """Metadata of an image, audio or video file held in ``data``, without decoding it.
+
+    Returns a dict with ``type`` (:class:`MtmdMediaType`), ``width``, ``height``
+    (image, video frame), ``sample_rate`` (audio, at the source rate), ``duration``
+    (audio, video; seconds, -1 if unknown) and ``n_frames`` (video; -1 if unknown),
+    or None if the format is not recognized. Video and webp need an ``MTMD_VIDEO``
+    build with ffprobe on PATH.
+    """
+    cdef bytes buf = bytes(data)
+    cdef const unsigned char * ptr = <const unsigned char *>buf
+    cdef size_t n = len(buf)
+    cdef mtmd_helper_init_opt opt = mtmd_helper_init_opt_default()
+    cdef mtmd_helper_media_meta meta
+    cdef int32_t rc
+    with nogil:
+        rc = mtmd_helper_get_media_meta(ptr, n, opt, &meta)
+    if rc != 0:
+        return None
+    return {
+        "type": MtmdMediaType(meta.type),
+        "width": meta.width,
+        "height": meta.height,
+        "sample_rate": meta.sample_rate,
+        "duration": meta.duration,
+        "n_frames": meta.n_frames,
+    }
 
 
 def get_mmproj_caps(mmproj_path: str) -> dict:

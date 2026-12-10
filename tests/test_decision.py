@@ -173,7 +173,10 @@ def _upstream(model_file, n_ubatch):
 
 
 class TestDecisionType:
-    @pytest.mark.parametrize("value, expected", [("lev", "lev"), ("laya", "laya"), ("foo", "unknown")])
+    @pytest.mark.parametrize(
+        "value, expected",
+        [("lev", "lev"), ("laya", "laya"), ("cloudflare-clef-omni", "cloudflare-clef-omni"), ("foo", "unknown")],
+    )
     def test_from_metadata(self, value, expected):
         with synthetic_metadata() as md:
             md.set_val_str("llama.decision.type", value)

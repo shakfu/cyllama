@@ -20,6 +20,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **Quantization can be cancelled.** `LlamaModelQuantizeParams.abort_callback` takes a callable polled before each tensor; returning True makes `model_quantize` raise `InterruptedError`.
+
+- **Importance-matrix quantization.** `LlamaModelQuantizeParams.load_imatrix(path)` reads `llama-imatrix` output (GGUF or legacy `.dat`) and sets `imatrix`, `activations`, `statistics` and `stats_schema`; each is also settable as a dict of tensor name to floats. `target_bpw` and `target_size` pick a per-tensor type mix for a bits-per-weight or file-size budget; upstream refuses both without an imatrix. The loader is `cyllama.llama.imatrix`, a port of libcommon's `common_imatrix_load` and of `llama-quantize`'s sums-by-counts normalization, which cyllama does not link. `load_imatrix` also records the four `quantize.imatrix.*` metadata keys that `llama-quantize` writes. From the same imatrix, `model_quantize` writes a file byte-identical to `llama-quantize`'s, for Q4_K_M and for `target_bpw`. `make llama-quantize` builds the upstream tools and runs that check.
+
+- **Metadata overrides.** `kv_overrides` on `LlamaModelParams` (applied at load) and `LlamaModelQuantizeParams` (written to the output) takes a dict of key to bool, int, float or str. Both properties were stubs returning None. `LlamaModelKvOverride` is removed; Python code could not construct or obtain one.
+
+- **Audio generation delivery settings.** `MtmdAudioGenerator.set_input` takes `speaker_text` (transcript of the speaker reference), `speed`, `loudness`, `cfg_scale` and `flow_steps`. A value out of range or unsupported by the model raises `ValueError`. `MtmdAudioGenerator.max_frames` gives the model's frame limit.
+
+- **Media and model metadata.** `get_media_meta(data)` reads the type, size, sample rate and duration of an image, audio or video buffer without decoding it. `MtmdBitmap.set_transcript`, `MtmdContext.gen_audio_g2p`, the `audio_duplex` capability, `LlamaModel.meta_arr_str` and `LlamaModel.dflash_variant` wrap the matching new upstream functions.
+
+### Changed
+
+- **`LlamaContext.decode` and `encode` run through `llama_process`.** Upstream deprecated `llama_decode`, `llama_encode` and `llama_batch_init/get_one/free`. `LlamaBatch` keeps its API but now owns its arrays; each context copies it into one reused `llama_batch_ext`. Upstream's `llama_decode` shim allocated a new `llama_batch_ext` per call. An invalid token id, an out-of-range seq_id, or a token with no seq_id now raises `ValueError` before decoding, also from `encode`, which raised `RuntimeError` for these. The deprecated declarations are removed from `llama.pxd`.
+
+- **`get_decision_type` names every upstream decision type.** It returned `"unknown"` for `cloudflare-clef-omni` (new in v1.1.1) and for 5 types that predate it, such as `lfm3-d1`. None of the 6 is supported yet.
+
+- **llama.cpp bumped to `b12977` (v1.1.1).** New `llama.h`, `mtmd.h` and `mtmd-helper.h` symbols not listed under Added are declared in the `.pxd` files only. `MtmdGenAudioType` gains the 8 new pipelines, `ZONOS3` through `VOXCPM2`. Without them, reading `gen_audio_info` on such an mmproj raised `ValueError`. `gen_audio_info` now reports `n_channels`, because gen-audio PCM output can be interleaved stereo. `ggml-metal-pin-msl-version-set-lang.patch` is rebased; see `scripts/patches/README.md`.
+
+### Fixed
+
+- **`LlamaModel` with `vocab_only=True` aborted the process.** The constructor caches the head counts, and upstream's `llama_model_n_head` aborts on a model with no layers. `n_head` and `n_head_kv` are now 0 for a vocab-only model.
+
 ## [1.0.0]
 
 ### Added

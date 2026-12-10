@@ -39,7 +39,7 @@ CASES = {
         "pxd": "mtmd.pxd",
         "skipped": {
             **{f"mtmd_helper_{n}_deleter": "C++ unique_ptr helper" for n in ("gen_audio", "video", "resampler")},
-            **{f"mtmd_helper_video_{n}": "C++ only test API, not for applications" for n in ("src", "seq")},
+            "mtmd_helper_video_seq": "C++ only test API, not for applications",
         },
     },
     "gguf.h": {"macro": "GGML_API", "prefix": "gguf_", "pxd": "gguf.pxd", "skipped": {}},
@@ -166,8 +166,9 @@ def test_struct_fields_declared(header, struct):
 def test_header_parse_is_not_empty():
     # Guards against the regexes silently matching nothing after a header reformat.
     assert len(PARSED["llama.h"]["symbols"]["function"]) > 200
-    assert "llama_decode" in PARSED["llama.h"]["symbols"]["function"]
+    assert "llama_process" in PARSED["llama.h"]["symbols"]["function"]
     assert "llama_load_model_from_file" not in PARSED["llama.h"]["symbols"]["function"]  # deprecated
+    assert "llama_decode" not in PARSED["llama.h"]["symbols"]["function"]  # DEPRECATED(...) spans lines
     assert "mtmd_tokenize" in PARSED["mtmd.h"]["symbols"]["function"]
     assert "gguf_init_from_file" in PARSED["gguf.h"]["symbols"]["function"]
 

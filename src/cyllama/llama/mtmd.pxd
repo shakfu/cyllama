@@ -3,7 +3,7 @@
 # This file provides Cython declarations for the mtmd C API from llama.cpp
 # Based on mtmd.h and mtmd-helper.h headers
 
-from libc.stdint cimport uint32_t, int32_t, int64_t
+from libc.stdint cimport uint8_t, uint32_t, int32_t, int64_t
 from libc.stddef cimport size_t
 from libcpp cimport bool as cppbool
 
@@ -123,6 +123,8 @@ cdef extern from "mtmd.h":
     cdef void mtmd_bitmap_set_mergeable(mtmd_bitmap * bitmap, bint mergeable)
     # video frames must be both mergeable and is_video
     cdef void mtmd_bitmap_set_is_video(mtmd_bitmap * bitmap, bint is_video)
+    # optional transcript of an audio bitmap; some TTS models use it to clone the speaker voice more closely
+    cdef void mtmd_bitmap_set_transcript(mtmd_bitmap * bitmap, const char * transcript)
 
     # Lazy bitmap: holds no data, expanded by mtmd_tokenize through the callback.
     # The callback returns 0 on success, -1 on EOF, -2 on error.
@@ -254,10 +256,19 @@ cdef extern from "mtmd.h":
         MTMD_GEN_AUDIO_TYPE_LFM3A
         MTMD_GEN_AUDIO_TYPE_CHATTERBOX
         MTMD_GEN_AUDIO_TYPE_DRAMA3
+        MTMD_GEN_AUDIO_TYPE_ZONOS3
+        MTMD_GEN_AUDIO_TYPE_YUE2
+        MTMD_GEN_AUDIO_TYPE_MINIMAX_MUSIC3
+        MTMD_GEN_AUDIO_TYPE_FISH_S2
+        MTMD_GEN_AUDIO_TYPE_MOSHI
+        MTMD_GEN_AUDIO_TYPE_KOKORO
+        MTMD_GEN_AUDIO_TYPE_TINY_VOCA
+        MTMD_GEN_AUDIO_TYPE_VOXCPM2
 
     ctypedef struct mtmd_gen_audio_info:
         mtmd_gen_audio_type type
         int32_t sample_rate
+        int32_t n_channels          # 1 = mono, 2 = stereo (interleaved)
         const char * model_variant  # may be NULL
         int32_t n_voices            # predefined voices
 
@@ -266,6 +277,9 @@ cdef extern from "mtmd.h":
     cdef size_t mtmd_gen_audio_read_tensor(mtmd_context * ctx, const char * name, float * out, size_t n_max)
     # NULL when idx is out of range
     cdef const char * mtmd_gen_audio_voice_name(const mtmd_context * ctx, int32_t idx)
+    # letter-to-sound pronunciation of word, phonemes separated by spaces; returns the length written
+    # (NUL terminated), 0 if no pronunciation, -1 if buf is too small; thread-safe
+    cdef int32_t mtmd_gen_audio_g2p(const mtmd_context * ctx, const char * word, char * buf, size_t buf_size)
     # caller frees; NULL if there is no such voice
     cdef mtmd_bitmap * mtmd_gen_audio_get_voice(const mtmd_context * ctx, const char * name)
 
@@ -288,6 +302,13 @@ cdef extern from "mtmd.h":
         size_t n_codes
         const float * feats
         size_t n_feats
+        float speed            # kokoro: speaking speed, > 0
+        # backbone_state: llama_state_seq_get_data() of the backbone_n_past positions
+        const uint8_t * backbone_state
+        size_t backbone_state_size
+        int32_t backbone_n_past
+        int32_t n_steps        # flow-matching ODE steps, <= 0 = model default
+        float cfg_scale        # classifier-free guidance scale, <= 0 = model default
 
     ctypedef struct mtmd_gen_out:
         # owned by the state, valid until the next process() call with it
@@ -314,6 +335,8 @@ cdef extern from "mtmd.h":
     cdef void mtmd_gen_state_reset(mtmd_gen_state * state)
     # copy the last encode's speaker clip or voice into state; non-zero if there was none
     cdef int32_t mtmd_gen_state_set_ref(mtmd_context * ctx, mtmd_gen_state * state)
+    # reference codes held by the state (frame-major), NULL if none; valid until the next set_ref()/free()
+    cdef const int32_t * mtmd_gen_state_get_ref_codes(const mtmd_gen_state * state, size_t * n_codes)
 
     cdef mtmd_gen_inp mtmd_gen_inp_default(const mtmd_context * ctx)
     # one step; updates state in place
@@ -337,11 +360,29 @@ cdef extern from "mtmd-helper.h":
         float fps        # effective fps (fps_target if set, else original)
         int32_t n_frames # estimated total frames at effective fps (-1 if unknown)
 
+    ctypedef struct mtmd_helper_video_stream_info:
+        uint32_t width     # as displayed (rotation and pixel aspect ratio applied)
+        uint32_t height
+        float fps
+        int32_t n_frames   # -1 if unknown
+        float duration     # in seconds, -1 if unknown
+
+    # application-provided video decoder; call order: open, start, read_audio, read_frame..., close
+    ctypedef struct mtmd_helper_video_decoder:
+        void * (*open)(void * user_data, const char * path, const unsigned char * buf, size_t len,
+                       mtmd_helper_video_stream_info * info)
+        cppbool (*start)(void * state, uint32_t width, uint32_t height, float fps, cppbool * fps_picked)
+        cppbool (*read_frame)(void * state, unsigned char * rgb, uint32_t width, uint32_t height)
+        const float * (*read_audio)(void * state, int sample_rate, size_t * n_samples)
+        void (*close)(void * state)
+        void * user_data
+
     ctypedef struct mtmd_helper_video_init_params:
         float fps_target
         const char * ffmpeg_bin_dir
         int64_t timestamp_interval_ms
         bint no_soundtrack  # frames only, for models that hear the soundtrack (LFM3-Omni)
+        const mtmd_helper_video_decoder * decoder  # NULL means ffmpeg (requires MTMD_VIDEO)
 
     cdef mtmd_helper_video_init_params mtmd_helper_video_init_params_default()
 
@@ -392,11 +433,17 @@ cdef extern from "mtmd-helper.h":
         int32_t n_past             # > 0: continue a sequence (LFM3-Audio only)
         mtmd_helper_gen_audio_out_mode out_mode  # n_past > 0 only
         mtmd_bitmap * speaker_ref  # optional, can be NULL: audio to clone, or a voice bitmap
+        const char * speaker_ref_text  # optional, can be NULL: transcript of speaker_ref
         const char * lang          # optional, can be NULL
         int32_t top_k
         float top_p
         float temp                 # < 0 = model default, 0 = greedy
         uint32_t seed              # UINT32_MAX for random
+        # delivery, only for models that support it; others reject non-default values
+        float speed                # > 0, 1.0 = the model's own pace
+        float loudness             # LUFS, < 0; 0.0 = the model's own loudness
+        float cfg_scale            # > 0, 1.0 = no guidance; 0.0 = model default
+        int32_t flow_steps         # 0 = model default
         mtmd_helper_gen_audio_outtype out_type
 
     cdef mtmd_helper_gen_audio_inp mtmd_helper_gen_audio_inp_default()
@@ -404,6 +451,8 @@ cdef extern from "mtmd-helper.h":
     cdef mtmd_helper_gen_audio * mtmd_helper_gen_audio_init(llama_context * lctx, mtmd_context * mctx)
     cdef void mtmd_helper_gen_audio_free(mtmd_helper_gen_audio * ctx)
     cdef void mtmd_helper_gen_audio_reset(mtmd_helper_gen_audio * ctx)
+    # frame limit for a caller without its own; 0 = step_gen() stops by itself
+    cdef int32_t mtmd_helper_gen_audio_max_frames(const mtmd_helper_gen_audio * ctx)
     cdef int32_t mtmd_helper_gen_audio_set_input(mtmd_helper_gen_audio * ctx,
                                                  const mtmd_helper_gen_audio_inp * inp) nogil
 
@@ -440,6 +489,7 @@ cdef extern from "mtmd-helper.h":
         bint audio
         bint video             # also depends on the MTMD_VIDEO build option
         bint audio_stream
+        bint audio_duplex      # full duplex: the model speaks while it listens (e.g. Hibiki)
         bint text_gen
         bint audio_gen
         bint audio_gen_spk_ref # accepts a speaker reference for voice cloning
@@ -466,6 +516,26 @@ cdef extern from "mtmd-helper.h":
                                                    size_t len,
                                                    bint placeholder,
                                                    mtmd_helper_init_opt opt)
+
+    ctypedef enum mtmd_helper_media_type:
+        MTMD_HELPER_MEDIA_TYPE_UNKNOWN
+        MTMD_HELPER_MEDIA_TYPE_IMAGE
+        MTMD_HELPER_MEDIA_TYPE_AUDIO
+        MTMD_HELPER_MEDIA_TYPE_VIDEO
+
+    ctypedef struct mtmd_helper_media_meta:
+        mtmd_helper_media_type type
+        uint32_t width        # image, video (frame size)
+        uint32_t height
+        int32_t sample_rate   # audio, at the source rate
+        float duration        # audio, video: in seconds, -1 if unknown
+        int32_t n_frames      # video: -1 if unknown
+
+    # metadata of a media buffer, headers only (ffprobe or opt.video_params.decoder for video)
+    # returns 0 on success, 1 if the format is not recognized; thread-safe
+    cdef int32_t mtmd_helper_get_media_meta(const unsigned char * buf, size_t len,
+                                            mtmd_helper_init_opt opt,
+                                            mtmd_helper_media_meta * out) nogil
 
     # Streaming resampler for raw mono F32 PCM; one per stream
     ctypedef struct mtmd_helper_resampler:
