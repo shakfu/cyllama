@@ -160,8 +160,10 @@ jobs:
         shell: bash
         run: echo "CCACHE_DIR=${{ github.workspace }}/.ccache" >> "$GITHUB_ENV"
 
+      # Homebrew has no Intel macOS bottles, so ccache-action's `brew install ccache`
+      # compiles ccache and cmake from source on macos-intel (over 90 min).
       - name: ccache
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.os != 'macos-intel'
         uses: hendrikmuhs/ccache-action@5ebbd400eff9e74630f759d94ddd7b6c26299639 # v1.2
         with:
           key: ccache-abi3-${{ matrix.os }}
@@ -203,10 +205,7 @@ jobs:
             MACOSX_DEPLOYMENT_TARGET=11.0
             GGML_METAL=1
             GGML_NATIVE=0
-            CCACHE_DIR=${{ github.workspace }}/.ccache
-            CCACHE_DEPEND=1
-            CMAKE_C_COMPILER_LAUNCHER=ccache
-            CMAKE_CXX_COMPILER_LAUNCHER=ccache
+            ${{ matrix.os == 'macos-arm' && format('CCACHE_DIR={0}/.ccache CCACHE_DEPEND=1 CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache', github.workspace) || '' }}
           CIBW_ENVIRONMENT_WINDOWS: >-
             SKBUILD_CMAKE_DEFINE="CYLLAMA_ABI3=ON"
             SKBUILD_WHEEL_PY_API=cp312
@@ -223,15 +222,14 @@ jobs:
 
       # cibuildwheel tests on python.org CPython, which lacks SQLite extension
       # loading, so the sqlite-vector tests skip there. Homebrew's CPython has it.
+      # Apple Silicon only: Homebrew has no Intel macOS bottle for python@3.12.
       - name: Test sqlite-vector RAG on Homebrew Python
-        if: runner.os == 'macOS'
+        if: matrix.os == 'macos-arm'
         shell: bash
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
-          # On Intel, python.org 3.12 owns /usr/local/bin/python3.12, so `brew link`
-          # fails after a good install; only the keg is used, so check that instead.
-          brew install python@3.12 || test -x "$(brew --prefix python@3.12)/bin/python3.12"
+          brew install python@3.12
           "$(brew --prefix python@3.12)/bin/python3.12" -m venv rag-venv
           source rag-venv/bin/activate
           python -m pip install -U pip

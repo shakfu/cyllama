@@ -37,10 +37,6 @@ on:
         description: 'Whether the vulkan_windows wheel was built'
         type: boolean
         default: true
-      vulkan_macos_intel:
-        description: 'Whether the vulkan_macos_intel wheel was built'
-        type: boolean
-        default: true
       link_mode:
         description: 'static or dynamic; a dynamic ROCm wheel must bundle libggml-hip'
         type: string
@@ -82,10 +78,6 @@ jobs:
             runs-on: windows-latest
             artifact: wheels-abi3-vulkan-windows-x86_64
             condition: ${{ inputs.vulkan_windows }}
-          - backend: vulkan-macos-intel
-            runs-on: macos-15-intel
-            artifact: wheels-abi3-vulkan-macos-intel-x86_64
-            condition: ${{ inputs.vulkan_macos_intel }}
 
     steps:
       - name: Check if backend was built
@@ -250,18 +242,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libvulkan1
 
-      # The wheel's @rpath includes /usr/local/lib, where Intel Homebrew links these.
-      # The runner's paravirtual GPU aborts in -[MTLDevice newArgumentEncoderWithArguments:],
-      # which MoltenVK >= 1.4.1 calls at vkCreateInstance unless argument buffers are off.
-      - name: Install Vulkan loader and MoltenVK (macOS)
-        if: steps.check.outputs.skip != 'true' && matrix.backend == 'vulkan-macos-intel'
-        shell: bash
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: |
-          brew install vulkan-loader molten-vk
-          echo "MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0" >> "$GITHUB_ENV"
-
       # -------------------------------------------------------------------
       # Windows-only: link-test every bundled ggml-*.dll using the same
       # LoadLibraryW(path, NULL, 0) semantics that ggml_backend_load()
@@ -344,10 +324,9 @@ jobs:
           bad = []
           # cyllama/rag/vector.* is sqlite-vector (plain C, loaded by
           # SQLite), not a CPython extension — skip.
-          # Linux/macOS: abi3 wheels tag extensions as foo.abi3.so.
+          # Linux: abi3 wheels tag extensions as foo.abi3.so.
           # Windows: abi3 wheels produce plain foo.pyd (no soabi tag);
           # version-specific wheels produce foo.cp3XX-win_amd64.pyd.
-          # CPython extensions on macOS are .so; .dylib files are delocate-bundled C libs.
           for ext in ('*.so', '*.pyd'):
               for p in root.rglob(ext):
                   if p.parent.name == 'rag' and p.stem.split('.')[0] == 'vector':

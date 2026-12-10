@@ -43,7 +43,7 @@ pip install cyllama
 
 ### GPU-Accelerated Variants
 
-GPU variants are available on PyPI as separate packages (dynamically linked). All four cover Linux x86_64; CUDA and Vulkan also ship Windows x86_64 wheels, and Vulkan also covers macOS Intel:
+GPU variants are available on PyPI as separate packages (dynamically linked). All four cover Linux x86_64; CUDA and Vulkan also ship Windows x86_64 wheels:
 
 ```bash
 pip install cyllama-cuda12   # NVIDIA GPU (CUDA 12.4)

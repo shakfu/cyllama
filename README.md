@@ -133,7 +133,7 @@ This installs the CPU backend on Linux and Windows, and the Metal backend on mac
 
 ### GPU-Accelerated Variants
 
-GPU variants are available on PyPI as separate packages (dynamically linked). All four cover Linux x86_64; CUDA and Vulkan also ship Windows x86_64 wheels, and Vulkan additionally covers macOS Intel -- see the [availability table](#platform--gpu-availability) below:
+GPU variants are available on PyPI as separate packages (dynamically linked). All four cover Linux x86_64; CUDA and Vulkan also ship Windows x86_64 wheels -- see the [availability table](#platform--gpu-availability) below:
 
 ```sh
 pip install cyllama-cuda12   # NVIDIA GPU (CUDA 12.4)
@@ -721,7 +721,6 @@ Pre-built wheels on PyPI:
 | `cyllama-sycl` | Intel SYCL (oneAPI 2025.3) | Linux | x86_64 | dynamic |
 | `cyllama-vulkan` | Vulkan | Linux | x86_64 | dynamic |
 | `cyllama-vulkan` | Vulkan | Windows | x86_64 | dynamic |
-| `cyllama-vulkan` | Vulkan | macOS | x86_64 (Intel) | dynamic |
 
 ROCm and SYCL remain Linux-only, and there are no arm64 GPU wheels beyond macOS Metal. Any combination not listed builds from source.
 

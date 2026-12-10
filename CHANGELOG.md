@@ -40,7 +40,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 - **`get_decision_type` names every upstream decision type.** It returned `"unknown"` for `cloudflare-clef-omni` (new in v1.1.1) and for 5 types that predate it, such as `lfm3-d1`. None of the 6 is supported yet.
 
+- **No more macOS Intel Vulkan wheel.** Homebrew no longer ships Intel macOS bottles for `ccache`, `cmake`, `shaderc`, `vulkan-loader` or `python@3.12`, so every `brew install` on `macos-15-intel` now compiles from source. The Vulkan job's setup grew from under a minute to over 2 hours. Intel users of the wheel would also have had to build the Vulkan loader from source, since the wheel does not bundle it. The Intel CPU/Metal wheel still ships; its CI leg skips ccache and the Homebrew-Python RAG test.
+
 - **llama.cpp bumped to `b12977` (v1.1.1).** New `llama.h`, `mtmd.h` and `mtmd-helper.h` symbols not listed under Added are declared in the `.pxd` files only. `MtmdGenAudioType` gains the 8 new pipelines, `ZONOS3` through `VOXCPM2`. Without them, reading `gen_audio_info` on such an mmproj raised `ValueError`. `gen_audio_info` now reports `n_channels`, because gen-audio PCM output can be interleaved stereo. `ggml-metal-pin-msl-version-set-lang.patch` is rebased; see `scripts/patches/README.md`.
+
+- **CUDA wheel builds install the NVML header.** As of b12977, `ggml-cuda.cu` includes `nvml.h` and reads each GPU's brand, to prefer FP32 accumulation on Quadro and NVIDIA RTX cards. It loads NVML from the driver at runtime instead of linking it, so the wheels gain no dependency; without NVML it skips the check. The Linux build installs `cuda-nvml-devel-12-4`. The Windows build adds `nvml_dev` and moves `Jimver/cuda-toolkit` from v0.2.21 to v0.2.36.
 
 ### Fixed
 

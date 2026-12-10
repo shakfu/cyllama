@@ -9,7 +9,7 @@ name: build-gpu-wheels-abi3
 # in `_gpu-smoke.yml`. Toolchain setup, cibuildwheel environment, and
 # cache keys belong to the backend file; the trigger, the per-backend
 # opt-out, and the release belong here. Each backend's cache key hashes
-# its own file, so editing one backend no longer busts the other six.
+# its own file, so editing one backend no longer busts the other five.
 #
 # Triggers:
 #   push of a bare-semver tag (0.4.7)  -> build every backend, then
@@ -74,11 +74,6 @@ on:
         type: boolean
       vulkan_windows:
         description: 'Build Vulkan Windows (x86_64)'
-        required: false
-        default: true
-        type: boolean
-      vulkan_macos_intel:
-        description: 'Build Vulkan macOS Intel (x86_64)'
         required: false
         default: true
         type: boolean
@@ -171,19 +166,12 @@ jobs:
     with:
       link_mode: ${{ inputs.link_mode || 'dynamic' }}
 
-  vulkan_macos_intel:
-    needs: verify_tag
-    if: github.event_name != 'workflow_dispatch' || inputs.vulkan_macos_intel
-    uses: ./.github/workflows/_gpu-build-vulkan-macos-intel.yml
-    with:
-      link_mode: ${{ inputs.link_mode || 'dynamic' }}
-
   # ---------------------------------------------------------------------------
   # Verify each wheel installs, imports, and is genuinely abi3-tagged.
   # ---------------------------------------------------------------------------
   smoke_test:
-    needs: [cuda, rocm, sycl, vulkan_linux, cuda_windows, vulkan_windows, vulkan_macos_intel]
-    if: always() && !cancelled() && (needs.cuda.result == 'success' || needs.rocm.result == 'success' || needs.sycl.result == 'success' || needs.vulkan_linux.result == 'success' || needs.cuda_windows.result == 'success' || needs.vulkan_windows.result == 'success' || needs.vulkan_macos_intel.result == 'success')
+    needs: [cuda, rocm, sycl, vulkan_linux, cuda_windows, vulkan_windows]
+    if: always() && !cancelled() && (needs.cuda.result == 'success' || needs.rocm.result == 'success' || needs.sycl.result == 'success' || needs.vulkan_linux.result == 'success' || needs.cuda_windows.result == 'success' || needs.vulkan_windows.result == 'success')
     uses: ./.github/workflows/_gpu-smoke.yml
     with:
       cuda_linux: ${{ needs.cuda.result == 'success' }}
@@ -192,12 +180,11 @@ jobs:
       vulkan_linux: ${{ needs.vulkan_linux.result == 'success' }}
       cuda_windows: ${{ needs.cuda_windows.result == 'success' }}
       vulkan_windows: ${{ needs.vulkan_windows.result == 'success' }}
-      vulkan_macos_intel: ${{ needs.vulkan_macos_intel.result == 'success' }}
       link_mode: ${{ inputs.link_mode || 'dynamic' }}
 
   collect:
     name: Collect abi3 GPU wheels
-    needs: [cuda, rocm, sycl, vulkan_linux, cuda_windows, vulkan_windows, vulkan_macos_intel]
+    needs: [cuda, rocm, sycl, vulkan_linux, cuda_windows, vulkan_windows]
     if: always() && !cancelled()
     runs-on: ubuntu-24.04
     timeout-minutes: 120
