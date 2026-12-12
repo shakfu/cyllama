@@ -26,6 +26,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 - `ggml_backend_dev_info()` entries now include `memory_free` and `memory_total`, in bytes, as each backend reports them.
 
+### Changed
+
+- **CUDA wheels are about 14 MB smaller.** `llama.cpp-cuda-mmq-force-tiling-hip-only.patch` stops CUDA builds compiling the `mul_mat_q` variants that llama.cpp only launches on AMD GCN/CDNA. See `scripts/patches/README.md`.
+
 ### Fixed
 
 - **`estimate_memory_usage()`, `estimate_gpu_layers()` and `dump_metadata_json()` no longer load the weights.** Reading the metadata did a full model load, which offloaded every layer to the GPU and failed for models larger than the GPU. It now loads with `no_alloc`, as llama.cpp's own fit does.

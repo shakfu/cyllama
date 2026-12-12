@@ -1,0 +1,32 @@
+diff --git a/ggml/src/ggml-cuda/mmq.cuh b/ggml/src/ggml-cuda/mmq.cuh
+index 3bf2def..7bd3fb7 100644
+--- a/ggml/src/ggml-cuda/mmq.cuh
++++ b/ggml/src/ggml-cuda/mmq.cuh
+@@ -1041,10 +1041,17 @@ static __global__ void mul_mat_q(
+ #else
+     constexpr bool native_fp4_available = false;
+ #endif // BLACKWELL_MMA_AVAILABLE
++#if defined(GGML_USE_HIP)
++    constexpr bool force_tiling_available = true;
++#else
++    constexpr bool force_tiling_available = false;
++#endif // defined(GGML_USE_HIP)
+ 
+-    // Skip unused template specializations for faster compilation (the host only uses 4-bit src1 with native FP4):
++    // Skip unused template specializations for faster compilation (the host only uses 4-bit src1 with native FP4
++    // and force_tiling on AMD GCN/CDNA):
+     if (ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).type == GGML_TYPE_COUNT ||
+-            (has_fusion && (!fusion_available || (prec_src1 == GGML_PREC_Q4 && !native_fp4_available)))) {
++            (has_fusion && (!fusion_available || (prec_src1 == GGML_PREC_Q4 && !native_fp4_available))) ||
++            (force_tiling && !force_tiling_available)) {
+         NO_DEVICE_CODE;
+         return;
+     }
+@@ -1544,6 +1551,7 @@ static void launch_mul_mat_q(ggml_backend_cuda_context & ctx, const mmq_args & a
+     // Use tiling when Stream-K is unlikely to improve performance:
+     // With at least 2 full waves of tiles, tiling already saturates the device and Stream-K only adds overhead.
+     // With few K chunks per tile, the extra parallelism of Stream-K is not needed.
++    // keep force_tiling AMD-only: non-HIP builds compile the force_tiling kernels as NO_DEVICE_CODE stubs
+     const bool force_tiling = multi_block_cu &&
+         (tiles_efficiency_percent >= 90 || ntiles_dst >= 2*stream_k_blocks ||
+          k_chunks <= config.occupancy * tiles_nwaves);

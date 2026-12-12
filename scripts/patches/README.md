@@ -94,6 +94,32 @@ by GPU family instead of chip name). The hunk that marked that constant unused i
 gone; a `(void)` reference replaces it. A context-only rebase would have broken
 the patch on whisper.cpp `v1.9.5`, which lacks the new line.
 
+### `llama.cpp-cuda-mmq-force-tiling-hip-only.patch`
+
+**Target:** `ggml/src/ggml-cuda/mmq.cuh` (llama.cpp `b12977`)
+
+**Problem:** [#30022](https://github.com/ggml-org/llama.cpp/pull/30022) added a
+`force_tiling` template parameter to `mul_mat_q`, which doubled its
+instantiations. The host sets it only on AMD GCN/CDNA (`multi_block_cu`), but
+the choice is made at run time, so CUDA builds compile the full kernel for
+every `force_tiling=true` variant. With `75-real;80-virtual` that is 880
+unused variants: 30.8 MB of fatbin, 14.4 MB compressed. It accounts for most
+of the CUDA wheel's growth from 110.7 MB (1.0.0) to 129.6 MB.
+
+**Fix:** add `force_tiling` to the existing device-side `NO_DEVICE_CODE`
+guard for non-HIP builds, as upstream already does for `has_fusion` and, in
+[#32921](https://github.com/ggml-org/llama.cpp/pull/32921), for
+`iter_order`. Each variant becomes a stub of at most 640 B; all other kernels
+compile identically.
+
+The patch is only safe while the host selects `force_tiling` on AMD alone.
+Open PR [#33351](https://github.com/ggml-org/llama.cpp/pull/33351) enables it
+on NVIDIA for MoE; NVIDIA would then launch the stubs. Its edit is about 500
+lines from the kernel guard, so the patch also adds a comment above the host's
+`force_tiling` line. Any upstream change to that line makes the patch fail to
+apply and stops the build. If #33351 has merged, drop the patch. Upstream PR
+draft: `docs/dev/issues/llama.cpp-mmq-force-tiling-hip-only.md`.
+
 ### `stable-diffusion.cpp-graph-view-unexported.patch`
 
 **Target:** `src/core/ggml_compat.cpp` (stable-diffusion.cpp `master-1094-3bad892`, shared ggml)
