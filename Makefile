@@ -12,6 +12,10 @@ else
     SYSTEM_PYTHON := $(shell command -v python3 2>/dev/null || command -v python 2>/dev/null)
 endif
 
+# wheel_repair pip-installs its repair tool into the running interpreter: give it
+# a throwaway env with pip, since system Pythons may lack pip or forbid installs (PEP 668).
+REPAIR_PYTHON := uv run --no-project --with pip python
+
 # Backend flags (can be overridden via environment variables)
 # Default: Metal enabled on macOS only, all others disabled
 ifeq ($(shell uname -s),Darwin)
@@ -351,31 +355,31 @@ wheel-opencl:
 # left behind).
 wheel-cpu-dynamic:
 	@$(_CPU_ONLY) WITH_DYLIB=1 uv build --wheel
-	@python scripts/manage.py wheel_repair --backend cpu
+	@$(REPAIR_PYTHON) scripts/manage.py wheel_repair --backend cpu
 
 wheel-metal-dynamic:
 	@GGML_METAL=1 WITH_DYLIB=1 SD_USE_VENDORED_GGML=0 uv build --wheel
-	@python scripts/manage.py wheel_repair --backend metal
+	@$(REPAIR_PYTHON) scripts/manage.py wheel_repair --backend metal
 
 wheel-cuda-dynamic:
 	@GGML_CUDA=1 WITH_DYLIB=1 SD_USE_VENDORED_GGML=0 CMAKE_CUDA_ARCHITECTURES=$${CMAKE_CUDA_ARCHITECTURES:-native} uv build --wheel
-	@python scripts/manage.py wheel_repair --backend cuda
+	@$(REPAIR_PYTHON) scripts/manage.py wheel_repair --backend cuda
 
 wheel-vulkan-dynamic:
 	@GGML_VULKAN=1 WITH_DYLIB=1 SD_USE_VENDORED_GGML=0 uv build --wheel
-	@python scripts/manage.py wheel_repair --backend vulkan
+	@$(REPAIR_PYTHON) scripts/manage.py wheel_repair --backend vulkan
 
 wheel-sycl-dynamic:
 	@GGML_SYCL=1 WITH_DYLIB=1 SD_USE_VENDORED_GGML=0 uv build --wheel
-	@python scripts/manage.py wheel_repair --backend sycl
+	@$(REPAIR_PYTHON) scripts/manage.py wheel_repair --backend sycl
 
 wheel-hip-dynamic:
 	@GGML_HIP=1 WITH_DYLIB=1 SD_USE_VENDORED_GGML=0 uv build --wheel
-	@python scripts/manage.py wheel_repair --backend hip
+	@$(REPAIR_PYTHON) scripts/manage.py wheel_repair --backend hip
 
 wheel-opencl-dynamic:
 	@GGML_OPENCL=1 WITH_DYLIB=1 SD_USE_VENDORED_GGML=0 uv build --wheel
-	@python scripts/manage.py wheel_repair --backend opencl
+	@$(REPAIR_PYTHON) scripts/manage.py wheel_repair --backend opencl
 
 # =============================================================================
 # CLI and server tests

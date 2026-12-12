@@ -374,9 +374,17 @@ if(WITH_DYLIB)
     endforeach()
 
     # Find backend libraries (FATAL_ERROR if missing — they were explicitly enabled)
+    # The extensions call no backend symbols, so a toolchain defaulting to --as-needed
+    # (Ubuntu GCC) drops them from NEEDED; then auditwheel does not bundle them.
+    if(UNIX AND NOT APPLE)
+        list(APPEND DYLIBS "-Wl,--push-state,--no-as-needed")
+    endif()
     foreach(_name ${_BACKEND_DYLIB_NAMES})
         _find_dylib(${_name} TRUE)
     endforeach()
+    if(UNIX AND NOT APPLE)
+        list(APPEND DYLIBS "-Wl,--pop-state")
+    endif()
 
     # libcpp-httplib: not linked. The embedded server compiles httplib.cpp
     # itself without OpenSSL; the prebuilt library pulls in SSLClient symbols.

@@ -122,6 +122,21 @@ def _exclude_cwd_from_dll_search() -> None:
         pass
 
 
+def _loaded_ggml_dir(maps: str = "/proc/self/maps") -> str | None:
+    """Return the directory of the ``libggml-base`` this process loaded (Linux), else None."""
+    try:
+        with open(maps) as f:
+            for line in f:
+                fields = line.split(maxsplit=5)
+                if len(fields) == 6:
+                    path = fields[5].strip()
+                    if os.path.basename(path).startswith(_PREFIX + "base") and ".so" in path:
+                        return os.path.dirname(path)
+    except OSError:
+        pass
+    return None
+
+
 def libs_to_load(site_dir: str) -> list[bytes]:
     """Return encoded paths of ggml backend libs to load, or ``[]`` if
     already called.
@@ -135,6 +150,9 @@ def libs_to_load(site_dir: str) -> list[bytes]:
     Directories searched:
     - ``cyllama*.libs/``  under *site_dir* (auditwheel / delvewheel)
     - ``cyllama/.dylibs/`` under *site_dir* (delocate on macOS)
+    - the directory of the loaded ``libggml-base`` (Linux), when it is none of
+      the above: an editable or unrepaired dynamic build links ggml from
+      ``thirdparty/llama.cpp/dynamic``
     """
     global _libs_loaded
     if _libs_loaded:
@@ -142,8 +160,10 @@ def libs_to_load(site_dir: str) -> list[bytes]:
     _libs_loaded = True
 
     results: list[bytes] = []
+    scanned: set[str] = set()
     # auditwheel (Linux) / delvewheel (Windows)
     for libs_dir in glob.glob(os.path.join(site_dir, "cyllama*.libs")):
+        scanned.add(os.path.realpath(libs_dir))
         _scan_dir(libs_dir, results)
         # Windows: ggml's ggml_backend_load() calls LoadLibraryW(path, NULL, 0),
         # which uses the standard search order and does NOT include the
@@ -160,4 +180,8 @@ def libs_to_load(site_dir: str) -> list[bytes]:
     # delocate (macOS) — libs inside the package with original names
     dylibs_dir = os.path.join(site_dir, "cyllama", ".dylibs")
     _scan_dir(dylibs_dir, results)
+    if sys.platform.startswith("linux"):
+        ggml_dir = _loaded_ggml_dir()
+        if ggml_dir and os.path.realpath(ggml_dir) not in scanned:
+            _scan_dir(ggml_dir, results)
     return results
