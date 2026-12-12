@@ -2304,6 +2304,11 @@ class _SyncEventIterator:
         except StopAsyncIteration:
             self._close()
             raise StopIteration
+        except BaseException:
+            # The generator is finished once it raises; release the loop now
+            # rather than in __del__, which may run inside another loop.
+            self._close()
+            raise
         return event
 
     def _close(self) -> None:
@@ -2311,12 +2316,15 @@ class _SyncEventIterator:
             return
         self._closed = True
         if self._loop is not None:
+            # Drain any unfinished tasks (e.g., the async generator's
+            # background work) before closing the loop.
+            coro = self._loop.shutdown_asyncgens()
             try:
-                # Drain any unfinished tasks (e.g., the async generator's
-                # background work) before closing the loop.
-                self._loop.run_until_complete(self._loop.shutdown_asyncgens())
+                self._loop.run_until_complete(coro)
             except Exception:
-                pass
+                # run_until_complete can refuse before scheduling the
+                # coroutine (e.g. another loop is running in this thread).
+                coro.close()
             self._loop.close()
             self._loop = None
 
