@@ -1,7 +1,7 @@
 [project]
 name = "cyllama"
-version = "1.0.0"
-description = "cyllama is a comprehensive zero-dependencies Python library for local AI inference using the state-of-the-art llama, whisper, and stable-diffusion .cpp ecosystem."
+version = "1.1.1"
+description = "cyllama is a batteries-included zero-dependencies Python library for local AI inference using the state-of-the-art llama, whisper, and stable-diffusion .cpp ecosystem."
 readme = "README.md"
 authors = [
     { name = "Shakeeb Alireza", email = "shakfu@users.noreply.github.com" }

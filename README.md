@@ -1,6 +1,6 @@
 # cyllama - Fast, Pythonic AI Inference
 
-cyllama is a no-dependencies Python library for local AI inference built on the `.cpp` inference stack:
+cyllama is a batteries included no-dependencies Python library for local AI inference built on the `.cpp` inference stack:
 
 - **[llama.cpp](https://github.com/ggml-org/llama.cpp)** - Text generation, chat, embeddings, and text-to-speech
 
