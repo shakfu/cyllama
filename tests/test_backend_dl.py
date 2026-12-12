@@ -5,6 +5,13 @@ import os
 from cyllama._internal import backend_dl
 
 
+def _as_linux(monkeypatch):
+    # the filename conventions are fixed at import, so faking the platform alone is not enough
+    monkeypatch.setattr(backend_dl.sys, "platform", "linux")
+    monkeypatch.setattr(backend_dl, "_PREFIX", "libggml-")
+    monkeypatch.setattr(backend_dl, "_EXT", ".so")
+
+
 def test_windows_path_excludes_cwd_from_dll_search(tmp_path, monkeypatch):
     # the legacy search order checks the cwd before PATH, where the CUDA runtime is found
     calls = []
@@ -44,7 +51,7 @@ def test_dynamic_build_loads_backends_beside_ggml(tmp_path, monkeypatch):
     for name in ("libggml.so", "libggml-base.so", "libggml-base.so.1", "libggml-cpu.so", "libggml-cuda.so"):
         (ggml_dir / name).touch()
     monkeypatch.setattr(backend_dl, "_libs_loaded", False)
-    monkeypatch.setattr(backend_dl.sys, "platform", "linux")
+    _as_linux(monkeypatch)
     monkeypatch.setattr(backend_dl, "_loaded_ggml_dir", lambda: str(ggml_dir))
     found = sorted(os.path.basename(p.decode()) for p in backend_dl.libs_to_load(str(tmp_path / "site")))
     assert found == ["libggml-cpu.so", "libggml-cuda.so"]
@@ -55,7 +62,7 @@ def test_wheel_libs_dir_is_not_scanned_twice(tmp_path, monkeypatch):
     libs.mkdir()
     (libs / "libggml-cuda-0f16bcb5.so").touch()
     monkeypatch.setattr(backend_dl, "_libs_loaded", False)
-    monkeypatch.setattr(backend_dl.sys, "platform", "linux")
+    _as_linux(monkeypatch)
     monkeypatch.setattr(backend_dl, "_loaded_ggml_dir", lambda: str(libs))
     assert len(backend_dl.libs_to_load(str(tmp_path))) == 1
 
