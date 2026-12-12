@@ -58,3 +58,12 @@ def test_wheel_libs_dir_is_not_scanned_twice(tmp_path, monkeypatch):
     monkeypatch.setattr(backend_dl.sys, "platform", "linux")
     monkeypatch.setattr(backend_dl, "_loaded_ggml_dir", lambda: str(libs))
     assert len(backend_dl.libs_to_load(str(tmp_path))) == 1
+
+
+def test_dev_info_reports_memory():
+    import cyllama.llama.llama_cpp as cy
+
+    devices = cy.ggml_backend_dev_info()
+    assert devices
+    for dev in devices:
+        assert 0 <= dev["memory_free"] <= dev["memory_total"]

@@ -9,6 +9,7 @@ upstream llama-server and then runs test_parity_* against it.
 import json
 import math
 import contextlib
+import gc
 import os
 import shutil
 import signal
@@ -22,7 +23,8 @@ import urllib.request
 import pytest
 
 import cyllama.llama.llama_cpp as cy
-from cyllama.llama.decision import DecisionModel, get_decision_type, systemone_response
+from cyllama.llama.decision import _EMBD_TYPES, DecisionModel, get_decision_type, systemone_response
+from cyllama.memory import estimate_memory_usage
 from cyllama.llama.server import EmbeddedServer, PythonServer, ServerConfig
 from conftest import MODELS_DIR
 from synthetic_models import save_synthetic_model, synthetic_metadata, synthetic_model
@@ -83,9 +85,33 @@ TOL = 5e-3
 _loaded = {}
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _release_decision_models():
+    # the cache would otherwise hold the offloaded models in VRAM for the rest of the session
+    yield
+    _loaded.clear()
+    gc.collect()
+
+
+def _skip_if_gpu_too_small(dtype):
+    # embeddings types read every output in one ubatch: kev needs a 4.3 GB compute buffer beside its 4.3 GB weights
+    gpus = [d for d in cy.ggml_backend_dev_info() if d["type"] in ("GPU", "iGPU")]
+    if not gpus:
+        return
+    n_ubatch = 4096 if dtype in _EMBD_TYPES else 512  # as DecisionModel sets it
+    est = estimate_memory_usage(MODELS_DIR / MODEL_FILES[dtype], ctx_size=4096, batch_size=4096, n_ubatch=n_ubatch)
+    need = est["model_size_mb"]["file"] + est["kv_cache_mb"]["f16"] + est["graph_mb"]
+    free = max(d["memory_free"] for d in gpus) // 2**20
+    if need > free:
+        pytest.skip(f"{MODEL_FILES[dtype]} needs ~{need} MiB of GPU memory, {free} MiB free")
+
+
 def _decision(dtype):
-    # one instance per model for the whole session; lev and kev are 4.5 GB each
+    # cache one model at a time: lev and kev are 4.5 GB each and do not fit in 8 GB of VRAM together
     if dtype not in _loaded:
+        _loaded.clear()
+        gc.collect()
+        _skip_if_gpu_too_small(dtype)
         cy.llama_backend_init()
         _loaded[dtype] = DecisionModel(str(MODELS_DIR / MODEL_FILES[dtype]))
     return _loaded[dtype]

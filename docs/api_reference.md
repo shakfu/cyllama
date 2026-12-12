@@ -1121,6 +1121,8 @@ ctx.set_sampler(0, None)         # detach
 
 Attaching binds the chain to that context for life: llama.cpp never resets the chain's backend state. A bound chain cannot be attached again, sampled with another context, or modified, and cannot be closed while attached. Each case raises instead of aborting or sampling wrong. `chain.clone()` returns an unbound copy with the same configuration.
 
+On CUDA, a backend chain with `top_k` before `dist` does not reproduce a seed: the same seed and prompt can sample different tokens in different contexts. CUDA `top_k` returns candidates in no fixed order. See `docs/dev/issues/llama.cpp-backend-dist-seed-cuda.md`.
+
 ---
 
 #### `LlamaVocab`
@@ -1201,6 +1203,8 @@ logits = ctx.get_logits_ith(-1)
 
 ### Backend Management
 
+Linux and Windows dynamic builds, including the GPU wheels, start with no backend registered. `LLM` and the other high-level APIs call `ggml_backend_load_all()` for you. Code that uses `LlamaModel` directly must call it first, or the load fails with `no backends are loaded`. Static builds and macOS register their backends at build time.
+
 ```python
 from cyllama.llama.llama_cpp import (
     ggml_backend_load_all,
@@ -1216,7 +1220,7 @@ ggml_backend_load_all()
 # Which backends registered at runtime
 print(ggml_backend_reg_count(), ggml_backend_reg_names())  # e.g. ['CPU', 'Vulkan']
 
-# Per-device information (dicts with name, description, type)
+# Per-device information (dicts with name, description, type, memory_free, memory_total)
 for dev in ggml_backend_dev_info():
     print(dev)
 

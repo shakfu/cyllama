@@ -1,6 +1,7 @@
 """Regression tests for the weight, compute-buffer and GPU-split parts of cyllama.memory."""
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -155,6 +156,8 @@ def test_estimate_matches_llama_cpp(model):
         capture_output=True,
         text=True,
         timeout=300,
+        # n_gpu_layers=0 still gives a CUDA build a CUDA0 compute buffer; hide the GPU to measure the CPU backend
+        env={**os.environ, "CUDA_VISIBLE_DEVICES": ""},
     )
     assert res.returncode == 0, res.stderr[-2000:]
     up = json.loads(res.stdout.strip().splitlines()[-1])

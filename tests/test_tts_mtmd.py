@@ -137,7 +137,7 @@ def test_stream_output():
     from cyllama.llama.tts import MtmdTTSGenerator
 
     # longer than one 72-frame (6 s) code2wav window, so audio arrives before flush()
-    text = " ".join([TEXT] * 4)
+    text = " ".join([TEXT] * 5)  # 4 copies gave 5.7 s on CUDA
     with MtmdTTSGenerator(str(MODEL), str(MMPROJ), ngl=99, seed=1234) as gen:
         chunks = list(gen.stream(text))
         assert gen.generator.get_output() == b""  # nothing new after the final chunk

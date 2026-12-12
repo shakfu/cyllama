@@ -22,6 +22,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ## [Unreleased]
 
+### Added
+
+- `ggml_backend_dev_info()` entries now include `memory_free` and `memory_total`, in bytes, as each backend reports them.
+
 ### Fixed
 
 - **`Workflow.stream()` no longer warns `coroutine 'BaseEventLoop.shutdown_asyncgens' was never awaited`.** When the stream raised, its private event loop stayed open until garbage collection. If that ran while another loop was running, the shutdown coroutine was created but never run.

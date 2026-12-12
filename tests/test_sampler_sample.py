@@ -84,8 +84,10 @@ class TestMatchesUpstream:
     def test_backend(self, model, tokens, links):
         ours, ref = _chain(*links), _chain(*links)
         ctx_ours = _decoded(model, tokens, samplers={0: ours})
-        ctx_ref = _decoded(model, tokens, samplers={0: ref})
-        assert ours.sample(ctx_ours, -1) == ref._sample_upstream(ctx_ref, -1)
+        _decoded(model, tokens, samplers={0: ref})  # gives ref the backend state and RNG draw ours has
+        # both read ctx_ours: CUDA top_k returns its k indices in no fixed order, so one seed
+        # can sample different tokens in two contexts
+        assert ours.sample(ctx_ours, -1) == ref._sample_upstream(ctx_ours, -1)
 
 
 class TestRaisesInsteadOfAborting:

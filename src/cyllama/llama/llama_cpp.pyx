@@ -5765,10 +5765,12 @@ def ggml_backend_dev_count() -> int:
 def ggml_backend_dev_info() -> list:
     """Return info for all available backend devices.
 
-    Returns a list of dicts with keys: name, description, type.
+    Returns a list of dicts with keys: name, description, type,
+    memory_free, memory_total (bytes, as the backend reports them).
     Type is one of: 'CPU', 'GPU', 'iGPU', 'ACCEL', 'META'.
     """
     cdef size_t n = ggml.ggml_backend_dev_count()
+    cdef size_t free_mem, total_mem
     type_names = {
         ggml.GGML_BACKEND_DEVICE_TYPE_CPU: "CPU",
         ggml.GGML_BACKEND_DEVICE_TYPE_GPU: "GPU",
@@ -5780,10 +5782,13 @@ def ggml_backend_dev_info() -> list:
     for i in range(n):
         dev = ggml.ggml_backend_dev_get(i)
         dev_type = ggml.ggml_get_backend_dev_type(dev)
+        ggml.ggml_backend_dev_memory(dev, &free_mem, &total_mem)
         devices.append({
             "name": ggml.ggml_backend_dev_name(dev).decode(),
             "description": ggml.ggml_backend_dev_description(dev).decode(),
             "type": type_names.get(dev_type, "unknown"),
+            "memory_free": free_mem,
+            "memory_total": total_mem,
         })
     return devices
 

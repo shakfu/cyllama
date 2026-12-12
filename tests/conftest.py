@@ -43,6 +43,18 @@ GEMMA4_MMPROJ = MODELS_DIR / "mmproj-gemma-4-E4B-it-BF16.gguf"
 # =============================================================================
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _load_ggml_backends():
+    """Register ggml backends once, as an application must in a GGML_BACKEND_DL build.
+
+    Dynamic Linux builds (and wheels) start with no backend; tests that call the
+    low-level API directly would otherwise fail with "no backends are loaded".
+    """
+    from cyllama.llama.llama_cpp import ggml_backend_load_all
+
+    ggml_backend_load_all()
+
+
 @pytest.fixture(scope="module")
 def model_path() -> str:
     """

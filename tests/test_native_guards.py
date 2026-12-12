@@ -489,10 +489,13 @@ def test_model_load_releases_the_gil(model_path):
     t.start()
     time.sleep(0.05)
     start = time.perf_counter()
-    m = cy.LlamaModel(model_path, verbose=False)
-    end = time.perf_counter()
-    stop.set()
-    t.join()
+    try:
+        m = cy.LlamaModel(model_path, verbose=False)
+        end = time.perf_counter()
+    finally:
+        # a failed load must not leave the thread appending until the process runs out of memory
+        stop.set()
+        t.join()
     during = [x for x in ticks if start < x < end]
     # the longest pause the spinning thread saw inside the load window
     gaps = [b - a for a, b in zip(during, during[1:])] or [end - start]
