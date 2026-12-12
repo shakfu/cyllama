@@ -374,6 +374,21 @@ class TestDumpMetadataRealModel:
         assert metadata["llama.context_length"] == 131072
         assert len(metadata["tokenizer.ggml.tokens"]) == 128256
 
+    def test_does_not_allocate_weights(self):
+        """A full load put the weights on the GPU, and failed for models larger than the GPU."""
+        import cyllama.llama.llama_cpp as cy
+
+        real, seen = cy.LlamaModel, []
+
+        def spy(path, params, *args, **kwargs):
+            seen.append(params.no_alloc)
+            return real(path, params, *args, **kwargs)
+
+        with patch("cyllama.llama.llama_cpp.LlamaModel", side_effect=spy):
+            metadata = dump_metadata_json(str(DEFAULT_MODEL))
+        assert seen == [True]
+        assert metadata["general.parameter_count"] == 1235814432
+
     def test_reports_sliding_window(self):
         """Full-attention model, so the SWA window is 0."""
         metadata = dump_metadata_json(str(DEFAULT_MODEL))

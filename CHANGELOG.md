@@ -28,6 +28,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ### Fixed
 
+- **`estimate_memory_usage()`, `estimate_gpu_layers()` and `dump_metadata_json()` no longer load the weights.** Reading the metadata did a full model load, which offloaded every layer to the GPU and failed for models larger than the GPU. It now loads with `no_alloc`, as llama.cpp's own fit does.
+
 - **`Workflow.stream()` no longer warns `coroutine 'BaseEventLoop.shutdown_asyncgens' was never awaited`.** When the stream raised, its private event loop stayed open until garbage collection. If that ran while another loop was running, the shutdown coroutine was created but never run.
 
 ## [1.1.1]
