@@ -130,7 +130,7 @@ def _loaded_ggml_dir(maps: str = "/proc/self/maps") -> str | None:
                 fields = line.split(maxsplit=5)
                 if len(fields) == 6:
                     path = fields[5].strip()
-                    if os.path.basename(path).startswith(_PREFIX + "base") and ".so" in path:
+                    if os.path.basename(path).startswith("libggml-base") and ".so" in path:
                         return os.path.dirname(path)
     except OSError:
         pass
