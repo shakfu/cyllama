@@ -1,72 +1,72 @@
-# cyllama - Fast, Pythonic AI Inference
+# cyllama: fast, Pythonic AI inference
 
-cyllama is a batteries included no-dependencies Python library for local AI inference built on the `.cpp` inference stack:
+cyllama is a batteries-included Python library for local AI inference. It has no runtime dependencies and wraps three C/C++ inference libraries:
 
-- **[llama.cpp](https://github.com/ggml-org/llama.cpp)** - Text generation, chat, embeddings, and text-to-speech
+- [llama.cpp](https://github.com/ggml-org/llama.cpp): text generation, chat, embeddings, and text-to-speech
 
-- **[whisper.cpp](https://github.com/ggml-org/whisper.cpp)** - Speech-to-text transcription and translation
+- [whisper.cpp](https://github.com/ggml-org/whisper.cpp): speech-to-text transcription and translation
 
-- **[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)** - Image and video generation
+- [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp): image and video generation
 
-It combines the performance of compiled Cython wrappers with a simple, high-level Python API for cross-modal AI inference.
+Compiled Cython wrappers call each library directly. A high-level Python API covers all three.
 
 **[Documentation](https://shakfu.github.io/cyllama/)** | **[PyPI](https://pypi.org/project/cyllama/)** | **[Changelog](CHANGELOG.md)**
 
-For a GUI, see **[cyllama-desktop](https://github.com/shakfu/cyllama-desktop)**, a prototype Electron app built on cyllama. It bundles a cyllama wheel with its own Python, so nothing else needs installing. It covers chat, RAG, agents, workflows, transcription and image generation, and runs locally by default.
+For a GUI, see [cyllama-desktop](https://github.com/shakfu/cyllama-desktop), a prototype Electron app built on cyllama. It bundles a cyllama wheel with its own Python, so nothing else needs installing. It does chat, RAG, agents, workflows, transcription and image generation, and runs locally by default.
 
 ## Features
 
 Status marks: *(experimental)*, *(deprecated)*, *(needs `pip install X`)*. Unmarked features need nothing beyond `pip install cyllama`.
 
-**Text generation (llama.cpp)**
+### Text generation (llama.cpp)
 
-- High-level API -- `complete()`, `chat()`, `LLM`, and the async `AsyncLLM`, `complete_async()`, `chat_async()`
+- High-level API: `complete()`, `chat()`, `LLM`, and the async `AsyncLLM`, `complete_async()`, `chat_async()`
 
-- Streaming -- token iterators and `on_token` callbacks
+- Streaming: token iterators and `on_token` callbacks
 
-- Batch generation -- `batch_generate()` decodes several prompts as parallel sequences in one context
+- Batch generation: `batch_generate()` decodes several prompts as parallel sequences in one context
 
-- Response cache -- `LLM(cache_size=..., cache_ttl=...)` for repeated prompts with a fixed seed
+- Response cache: `LLM(cache_size=..., cache_ttl=...)` for repeated prompts with a fixed seed
 
-- Embeddings -- `cyllama embed` and `cyllama.rag.Embedder`, with pooling options
+- Embeddings: `cyllama embed` and `cyllama.rag.Embedder`, with pooling options
 
-- Multimodal input -- images and audio to vision and audio models via libmtmd (`cyllama.llama.mtmd`)
+- Multimodal input: images and audio to vision and audio models via libmtmd (`cyllama.llama.mtmd`)
 
-- Text-to-speech -- `cyllama tts`; OuteTTS with a WavTokenizer vocoder, and libmtmd models such as Qwen3-TTS
+- Text-to-speech: `cyllama tts`; OuteTTS with a WavTokenizer vocoder, and libmtmd models such as Qwen3-TTS
 
-- Grammar and JSON-schema constraints -- GBNF grammars and `json_schema_to_grammar` (binding layer)
+- Grammar and JSON-schema constraints: GBNF grammars and `json_schema_to_grammar` (binding layer)
 
-- LoRA adapters -- applied to a context (binding layer)
+- LoRA adapters: applied to a context (binding layer)
 
-- Speculative decoding -- *(deprecated)* `Speculative`; [`tests/examples/speculative_example.py`](tests/examples/speculative_example.py) shows the loop on the public API
+- Speculative decoding: *(deprecated)* `Speculative`; [`tests/examples/speculative_example.py`](tests/examples/speculative_example.py) shows the loop on the public API
 
-- llama.cpp binding -- `cyllama.llama.llama_cpp`, typed Cython wrappers
+- llama.cpp binding: `cyllama.llama.llama_cpp`, typed Cython wrappers
 
-**Speech recognition (whisper.cpp)**
+### Speech recognition (whisper.cpp)
 
-- Transcription and translation -- `cyllama transcribe` and `cyllama.whisper.WhisperContext`
+- Transcription and translation: `cyllama transcribe` and `cyllama.whisper.WhisperContext`
 
-- Output -- text, SRT, VTT, JSON, with segment and token timestamps
+- Output: text, SRT, VTT, JSON, with segment and token timestamps
 
 - Language detection, VAD, and DTW token timestamps
 
-- WAV input with no extra package -- `load_wav_file()` reads 8/16/24/32-bit PCM; `resample_audio()` converts to 16 kHz. Convert other formats with ffmpeg first
+- WAV input with no extra package: `load_wav_file()` reads 8/16/24/32-bit PCM; `resample_audio()` converts to 16 kHz; convert other formats with ffmpeg first
 
-**Image and video generation (stable-diffusion.cpp)**
+### Image and video generation (stable-diffusion.cpp)
 
-- Text-to-image and image-to-image -- `text_to_image()`, `image_to_image()`, `SDContext`, `cyllama sd`
+- Text-to-image and image-to-image: `text_to_image()`, `image_to_image()`, `SDContext`, `cyllama sd`
 
-- Models -- SD 1.x/2.x, SDXL, SD3, FLUX, FLUX2, Z-Image
+- Models: SD 1.x/2.x, SDXL, SD3, FLUX, FLUX2, Z-Image
 
 - Inpainting, ControlNet, LoRA
 
-- Video -- `SDContext.generate_video()` with Wan, LTX-2, HunyuanVideo, LingBot-Video, MiniMax-H3
+- Video: `SDContext.generate_video()` with Wan, LTX-2, HunyuanVideo, LingBot-Video, MiniMax-H3
 
-- Upscaling -- ESRGAN via `Upscaler`
+- Upscaling: ESRGAN via `Upscaler`
 
-**RAG (`cyllama.rag`)**
+### RAG (`cyllama.rag`)
 
-- End-to-end pipeline -- `RAG` and `AsyncRAG`: load, chunk, embed, retrieve, generate; `cyllama rag` on the command line
+- End-to-end pipeline: `RAG` and `AsyncRAG` load, chunk, embed, retrieve and generate; `cyllama rag` on the command line
 
 - Vector stores behind one `VectorStoreProtocol`:
   - sqlite-vector, the bundled default, with quantized search
@@ -79,47 +79,47 @@ Status marks: *(experimental)*, *(deprecated)*, *(needs `pip install X`)*. Unmar
 
   - pgvector *(needs `pip install "psycopg[binary]" pgvector`)*
 
-- Hybrid search -- `HybridStore`: vector search plus SQLite FTS5 keyword search
+- Hybrid search: `HybridStore` combines vector search with SQLite FTS5 keyword search
 
-- Reranking -- cross-encoder `Reranker`, enabled with `RAGConfig.rerank`
+- Reranking: cross-encoder `Reranker`, enabled with `RAGConfig.rerank`
 
-- Loaders -- text, Markdown, JSON, JSONL, directories; PDF *(needs one of pypdf, pymupdf, pdfminer.six or docling)*
+- Loaders: text, Markdown, JSON, JSONL, directories; PDF *(needs one of pypdf, pymupdf, pdfminer.six or docling)*
 
-**Agents (`cyllama.agents`)**
+### Agents (`cyllama.agents`)
 
-- Agent types -- `ReActAgent`, `ConstrainedAgent` (grammar-constrained JSON tool calls), `ContractAgent` (pre/post conditions); `cyllama agent run`
+- Agent types: `ReActAgent`, `ConstrainedAgent` (grammar-constrained JSON tool calls), `ContractAgent` (pre/post conditions); `cyllama agent run`
 
-- Tools -- `@tool` with JSON-Schema bounds on arguments via `Annotated[]` (`Ge`, `Le`, `Pattern`, ...), per-tool timeouts and argument coercion
+- Tools: `@tool` with JSON-Schema bounds on arguments via `Annotated[]` (`Ge`, `Le`, `Pattern`, ...), per-tool timeouts and argument coercion
 
-- Composition -- `agent_as_tool`, `TieredAgentTeam`, `ReflectionLoop`
+- Composition: `agent_as_tool`, `TieredAgentTeam`, `ReflectionLoop`
 
-- Workflow runtime -- DAG workflows over agents and functions, with conditional edges and parallel nodes (`cyllama.agents.workflow`)
+- Workflow runtime: DAG workflows over agents and functions, with conditional edges and parallel nodes (`cyllama.agents.workflow`)
 
-- Memory and sessions -- `SemanticMemory`; memory, file and SQLite session stores in `cyllama.agents.session`
+- Memory and sessions: `SemanticMemory`; memory, file and SQLite session stores in `cyllama.agents.session`
 
-- MCP client -- `McpClient`: tools and resources from MCP servers over stdio or Streamable HTTP
+- MCP client: `McpClient` uses tools and resources from MCP servers over stdio or Streamable HTTP
 
-- ACP agent server -- *(experimental)* `cyllama agent acp` serves an agent to ACP editors such as Zed
+- ACP agent server: *(experimental)* `cyllama agent acp` serves an agent to ACP editors such as Zed
 
-**Serving and integrations**
+### Serving and integrations
 
-- OpenAI-compatible servers -- `EmbeddedServer` (cpp-httplib) and `PythonServer`: chat completions, streaming and embeddings; `cyllama server`. Requests with `tools` or `response_format` are rejected; `LlamaServer` launches upstream llama-server for those
+- OpenAI-compatible servers: `EmbeddedServer` (cpp-httplib) and `PythonServer` serve chat completions, streaming and embeddings; `cyllama server`. Requests with `tools` or `response_format` are rejected; `LlamaServer` launches upstream llama-server for those
 
-- OpenAI-style client -- `cyllama.integrations.OpenAIClient`, in process, no server
+- OpenAI-style client: `cyllama.integrations.OpenAIClient`, in process, no server
 
-- LangChain -- `CyllamaLLM` and tool adapters *(needs `pip install langchain-core`)*
+- LangChain: `CyllamaLLM` and tool adapters *(needs `pip install langchain-core`)*
 
-**Cross-cutting**
+### Cross-cutting
 
-- GPU backends -- Metal, CUDA, ROCm, Vulkan and SYCL wheels; OpenCL from source
+- GPU backends: Metal, CUDA, ROCm, Vulkan and SYCL wheels; OpenCL from source
 
-- GPU layer estimate -- `estimate_gpu_layers()` and `cyllama memory` return the `n_gpu_layers` that fits a memory budget
+- GPU layer estimate: `estimate_gpu_layers()` and `cyllama memory` return the `n_gpu_layers` that fits a memory budget
 
-- Hugging Face downloads -- `download_model()`, `list_cached_models()` (binding layer)
+- Hugging Face downloads: `download_model()`, `list_cached_models()` (binding layer)
 
-- GGUF inspection -- `GGUFContext` (binding layer)
+- GGUF inspection: `GGUFContext` (binding layer)
 
-- No runtime dependencies -- `pip install cyllama` installs no other package
+- No runtime dependencies: `pip install cyllama` installs no other package
 
 ## Installation
 
@@ -131,9 +131,9 @@ pip install cyllama
 
 This installs the CPU backend on Linux and Windows, and the Metal backend on macOS.
 
-### GPU-Accelerated Variants
+### GPU variants
 
-GPU variants are available on PyPI as separate packages (dynamically linked). All four cover Linux x86_64; CUDA and Vulkan also ship Windows x86_64 wheels -- see the [availability table](#platform--gpu-availability) below:
+GPU variants are separate, dynamically linked PyPI packages. All four cover Linux x86_64. CUDA and Vulkan also include Windows x86_64 wheels (see the [availability table](#platform--gpu-availability)):
 
 ```sh
 pip install cyllama-cuda12   # NVIDIA GPU (CUDA 12.4)
@@ -144,19 +144,19 @@ pip install cyllama-vulkan   # Cross-platform GPU (Vulkan)
 
 Linux GPU wheels are tagged `manylinux_2_35` and require glibc >= 2.35.
 
-All variants install the same `cyllama` Python package -- only the compiled backend differs. Install one at a time (they replace each other). GPU variants require the corresponding driver/runtime installed on your system.
+All variants install the same `cyllama` Python package; only the compiled backend differs. Install one at a time, since each replaces the others. Each GPU variant needs its driver and runtime on the host.
 
 `cyllama-cuda12` needs the host CUDA 12 runtime and cuBLAS, and NVIDIA driver 525+ (Turing) or 550+ (Ampere and newer). See [`docs/installation.md`](docs/installation.md#cyllama-cuda12-host-prerequisites).
 
-`cyllama-sycl` has two host prerequisites it does not vendor: the [Intel oneAPI](https://www.intel.com/content/www/us/en/developer/tools/oneapi/oneapi-toolkit.html) userspace runtimes, pinned to 2025.3 (`intel-oneapi-compiler-dpcpp-cpp-runtime-2025.3`, `intel-oneapi-openmp-2025.3`, `intel-oneapi-mkl-core-2025.3`, `intel-oneapi-mkl-sycl-blas-2025.3`, `intel-oneapi-dnnl-2025.3` -- needed for `import` to succeed) and an Intel GPU with its OpenCL or Level Zero driver (there is no CPU fallback; without a GPU, backend registration aborts the process). See [`docs/installation.md`](docs/installation.md#cyllama-sycl-host-prerequisites) for the full breakdown and links to Intel's install guides.
+`cyllama-sycl` has two host prerequisites it does not vendor: the [Intel oneAPI](https://www.intel.com/content/www/us/en/developer/tools/oneapi/oneapi-toolkit.html) userspace runtimes, pinned to 2025.3 (`intel-oneapi-compiler-dpcpp-cpp-runtime-2025.3`, `intel-oneapi-openmp-2025.3`, `intel-oneapi-mkl-core-2025.3`, `intel-oneapi-mkl-sycl-blas-2025.3`, `intel-oneapi-dnnl-2025.3`; `import` fails without them) and an Intel GPU with its OpenCL or Level Zero driver (there is no CPU fallback; without a GPU, backend registration aborts the process). [`docs/installation.md`](docs/installation.md#cyllama-sycl-host-prerequisites) lists each package and links to Intel's install guides.
 
-You can verify which backend is active after installation:
+To check which backend is active:
 
 ```sh
 cyllama info
 ```
 
-You can also query the backend configuration at runtime:
+Or query the backend configuration at runtime:
 
 ```python
 from cyllama._internal import build_config
@@ -166,7 +166,7 @@ print(build_config.backend_enabled("metal"))  # True if built with Metal
 print(build_config.backend())                 # full per-backend config dict
 ```
 
-### Python version & wheels
+### Python version and wheels
 
 cyllama requires **Python 3.12+**. Wheels use the CPython stable ABI (abi3), so one wheel per platform covers 3.12 and later. CI tests that wheel on 3.12 through 3.15.
 
@@ -174,9 +174,9 @@ On Python 3.10 or 3.11, install `cyllama<0.3.0`, the last release with per-versi
 
 ### Optional integrations
 
-cyllama has zero hard dependencies beyond its compiled core. Features built on third-party libraries discover them lazily at runtime, so you install only what you actually use.
+cyllama has no hard dependencies beyond its compiled core. Features that use third-party libraries import them at runtime, so you install only what you use.
 
-**PDF parsing** (`cyllama.rag.PDFLoader`) supports four pluggable backends. Install whichever fits your needs:
+PDF parsing (`cyllama.rag.PDFLoader`) supports four backends. Install any of them:
 
 | Backend    | Install                          | Strengths                                      | Capabilities                                  |
 |------------|----------------------------------|------------------------------------------------|-----------------------------------------------|
@@ -185,9 +185,9 @@ cyllama has zero hard dependencies beyond its compiled core. Features built on t
 | `pdfminer` | `pip install pdfminer.six`       | Pure-Python, layout-aware extraction           | `layout`                                      |
 | `docling`  | `pip install docling`            | Highest quality; OCR, tables, layout, markdown | `ocr`, `tables`, `images`, `layout`, `markdown` (heavy; pulls in torch + CV stack) |
 
-`PDFLoader(backend="auto")` (the default) picks the first installed backend in the order above (lightest-first). Select explicitly with `PDFLoader(backend="docling")`, or filter by capability with `PDFLoader(require={"ocr"})`. See `cyllama.rag.available_pdf_backends()` and `pdf_backend_info(name)` for runtime introspection.
+`PDFLoader(backend="auto")` (the default) picks the first installed backend in the order above, lightest first. Select one explicitly with `PDFLoader(backend="docling")`, or filter by capability with `PDFLoader(require={"ocr"})`. `cyllama.rag.available_pdf_backends()` and `pdf_backend_info(name)` report what is installed.
 
-**Other optional integrations** -- install directly when needed:
+Other optional integrations:
 
 | Feature             | Install                          |
 |---------------------|----------------------------------|
@@ -209,13 +209,13 @@ GGML_CUDA=1 python scripts/manage.py build --all --deps-only --no-sd-examples
 GGML_CUDA=1 pip install . --no-build-isolation
 ```
 
-`pip install cyllama --no-binary cyllama` does **not** work: an sdist-only install has no step that builds the deps. CI runs the same `manage.py build --deps-only` step in cibuildwheel's `before-all` / `before-build` hooks.
+`pip install cyllama --no-binary cyllama` does not work. An sdist-only install has no step that builds the deps. CI runs the same `manage.py build --deps-only` step in cibuildwheel's `before-all` / `before-build` hooks.
 
 A plain source build produces a version-specific extension. See [Build Commands](#build-commands) for the abi3 wheel target.
 
-## Command-Line Interface
+## Command-line interface
 
-cyllama provides a unified CLI for all major functionality:
+The `cyllama` command has a subcommand for each feature area:
 
 ```bash
 # Text generation
@@ -248,9 +248,9 @@ cyllama version    # print the installed version
 cyllama memory models/llama.gguf     # GPU memory estimation
 ```
 
-Run `cyllama --help` or `cyllama <command> --help` for full usage. See [CLI Cheatsheet](docs/cli-cheatsheet.md) for the complete reference.
+Run `cyllama --help` or `cyllama <command> --help` for usage. The [CLI cheatsheet](docs/cli-cheatsheet.md) has the full reference.
 
-## Quick Start
+## Quick start
 
 ```python
 from cyllama import complete
@@ -267,9 +267,9 @@ print(response)
 
 ## Examples
 
-### Text Generation
+### Text generation
 
-**High-Level API**:
+The high-level API:
 
 ```python
 from cyllama import complete, chat, LLM
@@ -290,16 +290,16 @@ response1 = llm("Question 1")
 response2 = llm("Question 2")  # Model stays loaded!
 ```
 
-**Streaming Support** - Real-time token-by-token output:
+Streaming yields tokens as they are generated:
 
 ```python
 for chunk in complete("Tell me a story", model_path="model.gguf", stream=True):
     print(chunk, end="", flush=True)
 ```
 
-### Batching, Memory Estimate and Caching
+### Batching, memory estimates and caching
 
-**Batch Processing** - Process multiple prompts in one batch:
+`batch_generate()` runs several prompts in one batch:
 
 ```python
 from cyllama import batch_generate
@@ -308,7 +308,7 @@ prompts = ["What is 2+2?", "What is 3+3?", "What is 4+4?"]
 responses = batch_generate(prompts, model_path="model.gguf")
 ```
 
-**GPU Layer Estimate** - the `n_gpu_layers` that fits a memory budget:
+`estimate_gpu_layers()` returns the `n_gpu_layers` that fits a memory budget:
 
 ```python
 from cyllama import estimate_gpu_layers
@@ -317,7 +317,7 @@ estimate = estimate_gpu_layers("model.gguf", gpu_memory_mb=8000)
 print(f"Recommended GPU layers: {estimate.layers}")
 ```
 
-**Response Caching** - Cache LLM responses for repeated prompts:
+The response cache returns stored output for repeated prompts:
 
 ```python
 from cyllama import LLM
@@ -335,11 +335,11 @@ info = llm.cache_info()  # ResponseCacheInfo(hits=1, misses=1, maxsize=100, curr
 llm.cache_clear()
 ```
 
-Note: Caching requires a fixed seed (not the default random sentinel) since random seeds produce non-deterministic output. Streaming responses are not cached.
+Caching requires a fixed seed. The default seed is random, so output would differ between calls. Streaming responses are not cached.
 
-### Framework Integrations
+### Framework integrations
 
-**OpenAI-Compatible API** - Drop-in replacement:
+`OpenAIClient` follows the OpenAI client's interface and runs in process:
 
 ```python
 from cyllama.integrations import OpenAIClient
@@ -353,7 +353,7 @@ response = client.chat.completions.create(
 print(response.choices[0].message.content)
 ```
 
-**LangChain Integration**:
+LangChain (needs `pip install langchain-core`):
 
 ```python
 from cyllama.integrations import CyllamaLLM
@@ -364,11 +364,11 @@ chain = PromptTemplate.from_template("Tell me about {topic}") | llm
 result = chain.invoke({"topic": "AI"})
 ```
 
-### Agent Framework
+### Agent framework
 
-Cyllama includes a zero-dependency agent framework with three agent architectures:
+The agent framework has no dependencies and three agent types.
 
-**ReActAgent** - Reasoning + Acting agent with tool calling:
+`ReActAgent` alternates reasoning steps with tool calls:
 
 ```python
 from cyllama import LLM
@@ -386,7 +386,7 @@ result = agent.run("What is 25 * 4?")
 print(result.answer)
 ```
 
-**ConstrainedAgent** - Grammar-constrained JSON tool calls:
+`ConstrainedAgent` constrains tool calls to JSON with a grammar:
 
 ```python
 from cyllama.agents import ConstrainedAgent
@@ -395,7 +395,7 @@ agent = ConstrainedAgent(llm=llm, tools=[calculate])
 result = agent.run("Calculate 100 / 4")  # grammar-constrained tool calls
 ```
 
-**ContractAgent** - Contract-based agent with C++26-inspired pre/post conditions:
+`ContractAgent` checks preconditions and postconditions, modeled on C++26 contracts:
 
 ```python
 from cyllama.agents import ContractAgent, tool, pre, post, ContractPolicy
@@ -417,7 +417,7 @@ agent = ContractAgent(
 result = agent.run("What is 100 divided by 4?")
 ```
 
-**Schema constraints via `Annotated[]`** -- attach JSON-Schema bounds directly to type hints (`Ge`, `Le`, `MultipleOf`, `MinLen`, `MaxLen`, `Pattern`); the dispatch layer enforces them before the tool runs:
+`Annotated[]` attaches JSON-Schema bounds to type hints (`Ge`, `Le`, `MultipleOf`, `MinLen`, `MaxLen`, `Pattern`). The dispatcher checks them before the tool runs:
 
 ```python
 from typing import Annotated, Literal
@@ -431,7 +431,7 @@ def fetch(
 ) -> list[dict]: ...
 ```
 
-**Multi-agent composition** -- wrap any agent as a tool for supervisor / worker setups; pair smaller worker LLMs with a larger planner via `TieredAgentTeam`:
+`agent_as_tool` wraps any agent as a tool, for supervisor and worker setups. `TieredAgentTeam` pairs small worker models with a larger planner:
 
 ```python
 from cyllama.agents import agent_as_tool, AgentRole, TieredAgentTeam
@@ -446,11 +446,11 @@ team = TieredAgentTeam(
 result = team.run("Refactor X using technique Y.")
 ```
 
-See [Agents Overview](docs/agents_overview.md) for detailed agent documentation, plus [Contract Recipes](docs/agents/contracts.md) for nine worked patterns of when to use schema vs contracts.
+See the [agents overview](docs/agents_overview.md). [Contract recipes](docs/agents/contracts.md) has nine worked examples of when to use schema bounds and when to use contracts.
 
-### Speech Recognition
+### Speech recognition
 
-**Whisper Transcription** - Transcribe audio files with timestamps:
+Transcribe an audio file with timestamps:
 
 ```python
 from cyllama.whisper import WhisperContext, WhisperFullParams, load_wav_file, resample_audio
@@ -473,11 +473,11 @@ for i in range(ctx.full_n_segments()):
     print(f"[{start:.2f}s - {end:.2f}s] {text}")
 ```
 
-See [Whisper docs](docs/whisper.md) for full documentation.
+See the [Whisper docs](docs/whisper.md).
 
 ### Stable Diffusion
 
-**Image Generation** - Generate images from text using stable-diffusion.cpp:
+Text-to-image:
 
 ```python
 from cyllama.sd import text_to_image
@@ -494,7 +494,7 @@ image = text_to_image(
 image.save("output.png")
 ```
 
-**Advanced Generation** - Full control with SDContext:
+`SDContext` takes the generation parameters directly:
 
 ```python
 from cyllama.sd import SDContext, SDContextParams
@@ -514,7 +514,7 @@ images = ctx.generate(
 )
 ```
 
-**CLI Tool** - Command-line interface:
+From the command line:
 
 ```bash
 # Text to image
@@ -534,11 +534,11 @@ cyllama sd img2img \
 cyllama sd info
 ```
 
-Supports SD 1.x/2.x, SDXL, SD3, FLUX, FLUX2, z-image-turbo, video generation (Wan, LTX-2, HunyuanVideo, LingBot-Video, MiniMax-H3), LoRA, ControlNet, inpainting, and ESRGAN upscaling. See [Stable Diffusion docs](docs/stable_diffusion.md) for full documentation.
+Models and features: SD 1.x/2.x, SDXL, SD3, FLUX, FLUX2, z-image-turbo, video generation (Wan, LTX-2, HunyuanVideo, LingBot-Video, MiniMax-H3), LoRA, ControlNet, inpainting, and ESRGAN upscaling. See the [Stable Diffusion docs](docs/stable_diffusion.md).
 
 ### RAG (Retrieval-Augmented Generation)
 
-**CLI** - Query your documents from the command line:
+Query documents from the command line:
 
 ```bash
 # Single query against a directory of docs
@@ -556,7 +556,7 @@ cyllama rag -m models/llama.gguf -e models/bge-small.gguf \
     --db docs.sqlite -p "Another question?"                # later runs: reuse index, no re-embedding
 ```
 
-**Simple RAG** - Query your documents with LLMs:
+The same from Python:
 
 ```python
 from cyllama.rag import RAG
@@ -579,7 +579,7 @@ response = rag.query("What is Python?")
 print(response.text)
 ```
 
-**Load Documents** - Support for multiple file formats:
+Load documents from files:
 
 ```python
 from cyllama.rag import RAG, load_directory
@@ -599,7 +599,7 @@ rag.add_documents(["docs/intro.md", "docs/user_guide.md"])
 response = rag.query("How do I configure the system?")
 ```
 
-**Hybrid Search** - Combine vector and keyword search:
+`HybridStore` combines vector and keyword search:
 
 ```python
 from cyllama.rag import HybridStore, Embedder
@@ -614,7 +614,7 @@ store.add(embedder.embed_batch(texts), texts)
 results = store.search(embedder.embed("query"), query_text="query", k=5, alpha=0.7)
 ```
 
-**Embedding Cache** - Speed up repeated queries with LRU caching:
+`Embedder` has an LRU cache for repeated inputs:
 
 ```python
 from cyllama.rag import Embedder
@@ -629,7 +629,7 @@ info = embedder.cache_info()
 print(f"Hits: {info.hits}, Misses: {info.misses}")
 ```
 
-**Agent Integration** - Use RAG as an agent tool:
+`create_rag_tool` turns a `RAG` instance into an agent tool:
 
 ```python
 from cyllama import LLM
@@ -650,11 +650,11 @@ agent = ReActAgent(llm=llm, tools=[search_tool])
 result = agent.run("Find information about X in the knowledge base")
 ```
 
-Supports text chunking, multiple embedding pooling strategies, LRU caching for repeated queries, async operations, reranking, and SQLite-vector for persistent storage. See [RAG Overview](docs/rag_overview.md) for full documentation.
+The RAG module also has text chunking, several embedding pooling strategies, LRU caching for repeated queries, async operations, reranking, and SQLite-vector for persistent storage. See the [RAG overview](docs/rag_overview.md).
 
-### Common Utilities
+### Utilities
 
-**GGUF File Manipulation** - Inspect and modify model files:
+`GGUFContext` reads and modifies GGUF model files:
 
 ```python
 from cyllama.llama.llama_cpp import GGUFContext
@@ -664,7 +664,7 @@ metadata = ctx.get_all_metadata()
 print(f"Model: {metadata['general.name']}")
 ```
 
-**Structured Output** - JSON schema to grammar conversion (pure Python, no C++ dependency):
+`json_schema_to_grammar` converts a JSON schema to a GBNF grammar:
 
 ```python
 from cyllama.llama.llama_cpp import json_schema_to_grammar
@@ -673,7 +673,7 @@ schema = {"type": "object", "properties": {"name": {"type": "string"}}}
 grammar = json_schema_to_grammar(schema)
 ```
 
-**Huggingface Model Downloads**:
+Hugging Face model downloads:
 
 ```python
 from cyllama.llama.llama_cpp import download_model, list_cached_models, get_hf_file
@@ -701,11 +701,11 @@ models = list_cached_models()
 
 ## Status
 
-**Build System**: scikit-build-core + CMake
+cyllama builds with scikit-build-core and CMake.
 
 `pyproject.toml` holds the cyllama version. `scripts/versions.toml` pins the llama.cpp, whisper.cpp, stable-diffusion.cpp and sqlite-vector revisions.
 
-### Platform & GPU Availability
+### Platform & GPU availability
 
 Pre-built wheels on PyPI:
 
@@ -722,7 +722,7 @@ Pre-built wheels on PyPI:
 | `cyllama-vulkan` | Vulkan | Linux | x86_64 | dynamic |
 | `cyllama-vulkan` | Vulkan | Windows | x86_64 | dynamic |
 
-ROCm and SYCL remain Linux-only, and there are no arm64 GPU wheels beyond macOS Metal. Any combination not listed builds from source.
+ROCm and SYCL wheels are Linux-only. Metal is the only arm64 GPU wheel. Other combinations must be built from source.
 
 Build from source (any platform with a C++ toolchain):
 
@@ -736,36 +736,30 @@ Build from source (any platform with a C++ toolchain):
 | SYCL | -- | `make build-sycl` | -- |
 | OpenCL | `make build-opencl` | `make build-opencl` | `make build-opencl` |
 
-All source builds support both static (`make build-<backend>`) and dynamic (`make build-<backend>-dynamic`) linking.
+Each backend builds static (`make build-<backend>`) or dynamic (`make build-<backend>-dynamic`).
 
-### Release History
+### Release history
 
 See [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
-## Building from Source
+## Building from source
 
-To build `cyllama` from source:
+1. Install Python 3.12+.
 
-1. Python 3.12+
-
-2. Git clone the latest version of `cyllama`:
+2. Clone `cyllama`:
 
     ```sh
     git clone https://github.com/shakfu/cyllama.git
     cd cyllama
     ```
 
-3. We use [uv](https://github.com/astral-sh/uv) for package management:
-
-   If you don't have it see the link above to install it, otherwise:
+3. Install [uv](https://github.com/astral-sh/uv), the package manager this project uses, then:
 
     ```sh
     uv sync
     ```
 
-4. Type `make` in the terminal.
-
-   This will:
+4. Run `make`. It does three things:
 
     1. Download and build `llama.cpp`, `whisper.cpp` and `stable-diffusion.cpp`
 
@@ -773,7 +767,7 @@ To build `cyllama` from source:
 
     3. Build `cyllama` using scikit-build-core + CMake
 
-### Build Commands
+### Build commands
 
 ```sh
 # Full build (default: static linking, builds llama.cpp from source)
@@ -829,9 +823,9 @@ make publish      # Upload to PyPI
 make publish-test # Upload to TestPyPI
 ```
 
-### GPU Acceleration
+### GPU acceleration
 
-By default, cyllama builds with Metal support on macOS and CPU-only on Linux. To enable other GPU backends (CUDA, Vulkan, etc.):
+By default, cyllama builds with Metal on macOS and CPU only on Linux. To build another GPU backend:
 
 ```sh
 # Static builds (all libs compiled in)
@@ -847,11 +841,11 @@ export GGML_CUDA=1 GGML_VULKAN=1
 make build
 ```
 
-See [Build Backends](docs/build_backends.md) for comprehensive backend build instructions.
+See [build backends](docs/build_backends.md) for per-backend instructions.
 
-### Multi-GPU Configuration
+### Multi-GPU configuration
 
-For systems with multiple GPUs, cyllama provides full control over GPU selection and model splitting:
+With several GPUs, you choose which GPU to use and how to split the model across them:
 
 ```python
 from cyllama import LLM, GenerationConfig
@@ -878,25 +872,25 @@ config = GenerationConfig(
 llm = LLM("model.gguf", config=config)
 ```
 
-**Split Modes:**
+Split modes:
 
-- `0` (NONE): Single GPU only, uses `main_gpu`
+- `0` (NONE): single GPU, `main_gpu`
 
-- `1` (LAYER): Split layers and KV cache across GPUs (default)
+- `1` (LAYER): split layers and KV cache across GPUs (default)
 
-- `2` (ROW): Tensor parallelism - split layers with row-wise distribution
+- `2` (ROW): tensor parallelism; split layers row-wise
 
 ## Testing
 
-The `tests` directory in this repo provides extensive examples of using cyllama.
+The `tests` directory has many usage examples.
 
-However, as a first step, you should download a smallish llm in the `.gguf` model from [huggingface](https://huggingface.co/models?search=gguf). A good small model to start and which is assumed by tests is [Llama-3.2-1B-Instruct-Q8_0.gguf](https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/067b946cf014b7c697f3654f621d577a3e3afd1c/Llama-3.2-1B-Instruct-Q8_0.gguf). `cyllama` expects models to be stored in a `models` folder in the cloned `cyllama` directory. So to create the `models` directory if doesn't exist and download this model, you can just type:
+First, download a small `.gguf` model from [Hugging Face](https://huggingface.co/models?search=gguf). The tests assume [Llama-3.2-1B-Instruct-Q8_0.gguf](https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/067b946cf014b7c697f3654f621d577a3e3afd1c/Llama-3.2-1B-Instruct-Q8_0.gguf), stored in a `models` folder in the cloned `cyllama` directory. To create the folder and download the model:
 
 ```sh
 make download
 ```
 
-This basically just does:
+This is equivalent to:
 
 ```sh
 cd cyllama
@@ -922,23 +916,21 @@ python3 -i -c "import cyllama"
 
 ## Documentation
 
-Full documentation is available at [https://shakfu.github.io/cyllama/](https://shakfu.github.io/cyllama/) (built with MkDocs).
+The documentation is at [https://shakfu.github.io/cyllama/](https://shakfu.github.io/cyllama/), built with MkDocs. Run `make docs-serve` to serve it locally.
 
-To serve docs locally: `make docs-serve`
+- [User guide](docs/user_guide.md): every feature
 
-- **[User Guide](docs/user_guide.md)** - Comprehensive guide covering all features
+- [CLI cheatsheet](docs/cli-cheatsheet.md): every command
 
-- **[CLI Cheatsheet](docs/cli-cheatsheet.md)** - CLI reference for all commands
+- [API reference](docs/api_reference.md)
 
-- **[API Reference](docs/api_reference.md)** - API documentation
+- [RAG overview](docs/rag_overview.md): retrieval-augmented generation
 
-- **[RAG Overview](docs/rag_overview.md)** - Retrieval-augmented generation guide
+- [Cookbook](docs/cookbook.md): recipes
 
-- **[Cookbook](docs/cookbook.md)** - Practical recipes and patterns
+- [Changelog](CHANGELOG.md): release history
 
-- **[Changelog](CHANGELOG.md)** - Release history
-
-- **Examples** - See `tests/examples/` for working code samples
+- `tests/examples/`: runnable examples
 
 ## Contributing
 
@@ -958,9 +950,9 @@ Wheels also bundle code under other permissive licenses:
 
 - vendored Python packages Jinja2 and MarkupSafe (BSD-3-Clause)
 
-Their license texts ship in the wheel under `*.dist-info/licenses/`, and in `cyllama/_vendor/` for Jinja2 and MarkupSafe.
+License texts are included in the wheel under `*.dist-info/licenses/`, and in `cyllama/_vendor/` for Jinja2 and MarkupSafe.
 
-## Note on PyPI Release History
+## Deleted PyPI releases
 
 Some old releases were deleted from PyPI:
 
