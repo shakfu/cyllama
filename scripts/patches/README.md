@@ -94,10 +94,12 @@ by GPU family instead of chip name). The hunk that marked that constant unused i
 gone; a `(void)` reference replaces it. A context-only rebase would have broken
 the patch on whisper.cpp `v1.9.5`, which lacks the new line.
 
-### `ggml-metal-norm-fusion-reused-intermediate.patch`
+### `llama.cpp-metal-norm-fusion-reused-intermediate.patch`
 
-**Target:** `ggml/src/ggml-metal/ggml-metal-fusion.cpp` (llama.cpp `b12977`,
-whisper.cpp `v1.9.5`)
+**Target:** `ggml/src/ggml-metal/ggml-metal-fusion.cpp` (llama.cpp `b12977`).
+A `llama.cpp-*` patch, not `ggml-*`: whisper.cpp `v1.9.5`'s bundled ggml
+predates #32300, so the patch does not apply there. whisper compiles llama.cpp's
+ggml anyway (`scripts/cmake/whisper-use-llama-ggml.cmake`).
 
 **Problem:** [#32300](https://github.com/ggml-org/llama.cpp/pull/32300) let the
 norm output be either operand of a fused MUL/ADD, but did not check that the
@@ -110,7 +112,7 @@ rendered correctly.
 
 **Fix:** backport of [#34108](https://github.com/ggml-org/llama.cpp/pull/34108)
 (`a420321aa`, first in `b13104`): each elided intermediate must have exactly
-one use. Drop the patch once both trees vendor it.
+one use. Drop the patch once llama.cpp vendors it.
 
 ### `llama.cpp-cuda-mmq-force-tiling-hip-only.patch`
 

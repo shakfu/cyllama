@@ -1,7 +1,7 @@
 Reject Metal NORM/MUL/ADD fusion when an intermediate node is reused.
 
 Backport of ggml-org/llama.cpp#34108 (a420321aa, first in b13104). Drop it once
-llama.cpp and whisper.cpp both vendor a ggml that contains it.
+llama.cpp vendors a ggml that contains it.
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
 index f5e18f25d..f2840d149 100644
