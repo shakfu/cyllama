@@ -1,0 +1,40 @@
+Reject Metal NORM/MUL/ADD fusion when an intermediate node is reused.
+
+Backport of ggml-org/llama.cpp#34108 (a420321aa, first in b13104). Drop it once
+llama.cpp and whisper.cpp both vendor a ggml that contains it.
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+index f5e18f25d..f2840d149 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+@@ -125,12 +125,18 @@ static bool ggml_metal_fusion_check_norm(
+               int                       idx,
+               ggml_metal_fusion_mode    mode) {
+     GGML_UNUSED(mode);
+-    GGML_UNUSED(gf);
+-    GGML_UNUSED(node_idxs);
+-    GGML_UNUSED(idx);
+ 
+     GGML_ASSERT(fusion->ops.size() >= 2);
+ 
++    // the fused kernel stores only the last node; each elided intermediate must be consumed
++    // exactly once, else a second use (e.g. mul(a, a)) reads a buffer that is never written
++    const int n_ops = (int) fusion->ops.size();
++    for (int j = 0; j < n_ops - 1; j++) {
++        if (ggml_node_get_use_count(gf, node_idxs[idx + j]) != 1) {
++            return false;
++        }
++    }
++
+     if (fusion->id == GGML_METAL_FUSION_NORM_SCALE) {
+         GGML_ASSERT(fusion->ops.size() == 2);
+ 
+@@ -143,7 +149,7 @@ static bool ggml_metal_fusion_check_norm(
+         return true;
+     }
+ 
+-    for (int j = 1; j < (int) fusion->ops.size(); j++) {
++    for (int j = 1; j < n_ops; j++) {
+         // MUL/ADD are commutative, the previous node can be either operand
+         const ggml_tensor * src = nodes[j]->src[0] == nodes[j - 1] ? nodes[j]->src[1] : nodes[j]->src[0];
+ 
