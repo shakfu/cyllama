@@ -1,6 +1,6 @@
 # Upstream PR draft: skip AMD-only `force_tiling` MMQ variants in CUDA builds
 
-Status: draft, not submitted. Local counterpart: `scripts/patches/llama.cpp-cuda-mmq-force-tiling-hip-only.patch` (see `scripts/patches/README.md`).
+Status: obsolete, never submitted. As of `b13368` upstream compiles the `force_tiling` launch only under `GGML_USE_HIP`. The local patch is removed (see `scripts/patches/README.md`).
 
 ## Notes for the submitter (not part of the PR)
 

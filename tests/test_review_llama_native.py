@@ -93,3 +93,39 @@ def test_closed_ctx_other_is_rejected():
         dependent.kv_cache_clear()
     with pytest.raises(ValueError, match="ctx_other has been closed"):
         cy.LlamaContext(m, dp)
+
+
+CTX_OTHER = """
+m = cy.LlamaModel({path!r}, cy.LlamaModelParams())
+p = cy.LlamaContextParams(); p.n_ctx = 128
+target = cy.LlamaContext(m, p)
+dp = cy.LlamaContextParams(); dp.n_ctx = 128; dp.ctx_other = target
+dependent = cy.LlamaContext(m, dp)
+"""
+
+
+@pytest.mark.skipif(not Path(DEFAULT_MODEL).exists(), reason="Model not found")
+@pytest.mark.parametrize("closer", ["target.close(); target.close()", "m.close()", "dependent.close(); target.close()"])
+def test_ctx_other_close_order(closer):
+    # llama_free asserts that a context has no live dependents.
+    _run(CTX_OTHER.format(path=DEFAULT_MODEL) + closer + "\ndependent.close()\n")
+
+
+@pytest.mark.skipif(not Path(DEFAULT_MODEL).exists(), reason="Model not found")
+def test_ctx_other_shares_busy_lock():
+    # Both contexts use the same compute buffers, so only one may run at a time.
+    out = _run(
+        CTX_OTHER.format(path=DEFAULT_MODEL)
+        + """
+with target._busy_lock:
+    for call in (lambda: dependent.decode(cy.llama_batch_get_one([1])), target.close, lambda: cy.LlamaContext(m, dp)):
+        try:
+            call()
+        except RuntimeError as e:
+            assert "in use by a native call" in str(e), e
+            print("busy")
+dependent.decode(cy.llama_batch_get_one([1]))
+target.decode(cy.llama_batch_get_one([1]))
+"""
+    )
+    assert out.count("busy") == 3

@@ -1267,8 +1267,8 @@ class GgmlBuilder(Builder):
         """Short names of GGML_* backends set to ON in an options dict.
 
         Reads GGML_* keys; use only with options dicts from builders that
-        keep the GGML_* prefix (Llama, Whisper). SD's SD_*-prefixed dicts
-        will always yield an empty list.
+        keep the GGML_* prefix (Llama, Whisper). SD's dict names its
+        backends SD_*, except for GGML_METAL and GGML_BLAS.
         """
         return [short for env_name, short in self.BACKEND_SHORT_NAMES.items() if options.get(env_name) == "ON"]
 
@@ -1292,6 +1292,19 @@ class GgmlBuilder(Builder):
         options[cmake_name] = "ON" if enabled else "OFF"
         if enabled:
             self.log.info(f"Enabling {label} backend{suffix}")
+
+    @staticmethod
+    def _blas_enabled() -> bool:
+        """Whether ggml is built with BLAS; always so on macOS, where it uses Accelerate."""
+        return PLATFORM == "Darwin" or getenv("GGML_BLAS", default=False)
+
+    def _apply_blas(self, options: dict[str, Any], suffix: str = "") -> None:
+        """Set GGML_BLAS explicitly, so a cached ON does not outlive the env var."""
+        self._set_backend(options, "GGML_BLAS", self._blas_enabled(), "BLAS", suffix)
+        vendor = os.environ.get("GGML_BLAS_VENDOR")
+        if vendor and self._blas_enabled():
+            options["GGML_BLAS_VENDOR"] = vendor
+            self.log.info(f"  BLAS vendor: {vendor}")
 
     def _apply_cuda_extras(self, options: dict[str, Any]) -> None:
         """Forward CUDA architectures, compiler, and tuning flags."""
@@ -1359,6 +1372,7 @@ class LlamaCppBuilder(GgmlBuilder):
         "xxhash.txt": "vendor/hash/xxhash/LICENSE",
         "rotate-bits.txt": "vendor/hash/rotate-bits/LICENSE.md",
         "nlohmann-json.txt": "licenses/LICENSE-jsonhpp",
+        "wuffs.txt": "vendor/wuffs/LICENSE",
     }
     # llama.cpp installs ggml as a split build: the unified `ggml` plus
     # the `ggml-base` / `ggml-cpu` partials.
@@ -1372,7 +1386,8 @@ class LlamaCppBuilder(GgmlBuilder):
     # symbol undefined and the Cython extension fails to load with
     # `undefined symbol: _Z15hash_sha256_hex...`. Static-only: upstream always
     # builds it STATIC, and the shared libmtmd already absorbs it.
-    static_only_libs: list[str] = ["vendor-hash"]
+    # `vendor-wuffs` (image decoding, replaced stb in b13368) is the same case.
+    static_only_libs: list[str] = ["vendor-hash", "vendor-wuffs"]
 
     def get_backend_cmake_options(self) -> dict[str, Any]:
         """CMake options for llama.cpp (GGML_* flag names)."""
@@ -1399,26 +1414,37 @@ class LlamaCppBuilder(GgmlBuilder):
                 self.log.info("  rocWMMA flash attention enabled")
         self._set_backend(options, "GGML_OPENCL", opencl, "OpenCL")
 
-        if getenv("GGML_BLAS", default=False):
-            options["GGML_BLAS"] = "ON"
-            blas_vendor = os.environ.get("GGML_BLAS_VENDOR")
-            if blas_vendor:
-                options["GGML_BLAS_VENDOR"] = blas_vendor
-                self.log.info(f"Enabling BLAS backend (vendor: {blas_vendor})")
-            else:
-                self.log.info("Enabling BLAS backend")
-
+        self._apply_blas(options)
         self._apply_cpu_options(options)
         return options
 
     def copy_backend_libs(self) -> None:
         """Copy backend-specific libraries based on enabled backends."""
         enabled = self.enabled_backends_from_env()
-        # Metal builds also need the BLAS backend lib alongside ggml-metal.
-        if "metal" in enabled:
+        if self._blas_enabled():
             self.copy_lib(self.build_dir, "ggml/src/ggml-blas", "ggml-blas", self.lib)
         for short in enabled:
             self.copy_lib(self.build_dir, f"ggml/src/ggml-{short}", f"ggml-{short}", self.lib)
+        if "vulkan" in enabled:
+            # ggml-vulkan links Shaderc PRIVATE, so libggml-vulkan.a leaves its symbols undefined.
+            # get_lib_path() adds Release/ itself on Windows.
+            subdir = "vk-shaderc/lib" if PLATFORM == "Windows" else "vk-shaderc/lib/Release"
+            self.copy_lib(self.build_dir, subdir, "shaderc_combined", self.lib)
+            self.copy_shaderc_licenses()
+
+    # Compiled into the Vulkan backend. CMake downloads them during the build,
+    # so `license_files` (paths in src_dir) cannot name them.
+    shaderc_license_files: dict[str, str] = {
+        "shaderc.txt": "shaderc-src/LICENSE",
+        "glslang.txt": "glslang-src/LICENSE.txt",
+        "spirv-tools.txt": "spirv-tools-src/LICENSE",
+        "spirv-headers.txt": "spirv-headers-src/LICENSE",
+    }
+
+    def copy_shaderc_licenses(self) -> None:
+        """Stage the licenses of Shaderc and its dependencies after a Vulkan build."""
+        for name, rel in self.shaderc_license_files.items():
+            shutil.copyfile(self.build_dir / "vk-shaderc" / "_deps" / rel, self.prefix / "licenses" / name)
 
     def _copy_headers(self, src: Optional[Path] = None, dest: Optional[Path] = None) -> None:
         """Copy llama.cpp public headers from `src` (default src_dir) into `dest` (default include)."""
@@ -1501,8 +1527,9 @@ class LlamaCppBuilder(GgmlBuilder):
         self.copy_lib(self.build_dir, "ggml/src", "ggml-base", self.lib)
         self.copy_lib(self.build_dir, "ggml/src", "ggml-cpu", self.lib)
         self.copy_lib(self.build_dir, "tools/mtmd", "mtmd", self.lib)
-        # Static-only dependency of mtmd; see `static_only_libs` above.
+        # Static-only dependencies of mtmd; see `static_only_libs` above.
         self.copy_lib(self.build_dir, "vendor/hash", "vendor-hash", self.lib, required=False)
+        self.copy_lib(self.build_dir, "vendor/wuffs", "vendor-wuffs", self.lib, required=False)
 
         # Copy backend-specific libraries
         self.copy_backend_libs()
@@ -1622,6 +1649,8 @@ class LlamaCppBuilder(GgmlBuilder):
                 copied += 1
                 self.log.info(f"  {item.name} -> dynamic/{dest_name}")
         self.log.info(f"Installed {copied} shared libs to {self.dynamic_lib}")
+        if "vulkan" in self.enabled_backends_from_options(backend_options):
+            self.copy_shaderc_licenses()
 
         if PLATFORM == "Darwin":
             self._sanitize_macos_dylib_rpaths()
@@ -1956,13 +1985,7 @@ class WhisperCppBuilder(GgmlBuilder):
                 options["GGML_HIP_ROCWMMA_FATTN"] = "ON"
         self._set_backend(options, "GGML_OPENCL", opencl, "OpenCL", sfx)
 
-        if getenv("GGML_BLAS", default=False):
-            options["GGML_BLAS"] = "ON"
-            blas_vendor = os.environ.get("GGML_BLAS_VENDOR")
-            if blas_vendor:
-                options["GGML_BLAS_VENDOR"] = blas_vendor
-            self.log.info(f"Enabling BLAS backend{sfx}")
-
+        self._apply_blas(options, sfx)
         self._apply_cpu_options(options)
         return options
 
@@ -2143,7 +2166,7 @@ class StableDiffusionCppBuilder(GgmlBuilder):
         return False
 
     def get_backend_cmake_options(self) -> dict[str, Any]:
-        """CMake options for stable-diffusion.cpp (SD_* flag names, no BLAS)."""
+        """CMake options for stable-diffusion.cpp (SD_* flag names plus GGML_METAL and GGML_BLAS)."""
         options: dict[str, Any] = {}
         sfx = " for stable-diffusion.cpp"
 
@@ -2155,6 +2178,8 @@ class StableDiffusionCppBuilder(GgmlBuilder):
         opencl = getenv("GGML_OPENCL", default=False)
 
         self._set_backend(options, "SD_METAL", metal, "Metal", sfx)
+        # SD_METAL=OFF leaves ggml's own default, which is ON for macOS.
+        options["GGML_METAL"] = options["SD_METAL"]
         self._set_backend(options, "SD_CUDA", cuda, "CUDA", sfx)
         if cuda:
             self._apply_cuda_extras(options)
@@ -2164,7 +2189,7 @@ class StableDiffusionCppBuilder(GgmlBuilder):
         if hip:
             self._apply_hip_archs(options)
         self._set_backend(options, "SD_OPENCL", opencl, "OpenCL", sfx)
-
+        self._apply_blas(options, sfx)
         self._apply_cpu_options(options)
         return options
 
@@ -3159,8 +3184,8 @@ class Application(ShellCmd, metaclass=MetaCommander):
                 os.environ["GGML_HIP"] = "1"
             if args.opencl:
                 os.environ["GGML_OPENCL"] = "1"
-            if args.blas:
-                os.environ["GGML_BLAS"] = "1"
+        if args.blas:
+            os.environ["GGML_BLAS"] = "1"
         if args.no_openmp:
             os.environ["GGML_OPENMP"] = "0"
         if args.cpu_all_variants:
@@ -3340,7 +3365,7 @@ class Application(ShellCmd, metaclass=MetaCommander):
                 "enabled": getenv("GGML_OPENCL", default=False),
             },
             "blas": {
-                "enabled": getenv("GGML_BLAS", default=False),
+                "enabled": GgmlBuilder._blas_enabled(),
                 "vendor": _opt("GGML_BLAS_VENDOR"),
             },
             "openmp": _opt("GGML_OPENMP"),

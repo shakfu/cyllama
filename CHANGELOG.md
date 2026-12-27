@@ -20,6 +20,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ---
 
+## [Unreleased]
+
+### Changed
+
+- **llama.cpp bumped to `b13368` (v1.2.0).** `MtmdGenAudioType` gains `REVERB`; other new symbols are declared in the `.pxd` files only. mtmd now decodes images with Wuffs instead of stb, so static builds link `vendor-wuffs`. The Vulkan backend now compiles its shaders at run time with Shaderc, so static Vulkan builds link `shaderc_combined` and ship its licenses. Two llama.cpp patches are dropped; see `scripts/patches/README.md`.
+
+- **Closing a `LlamaContext` now closes the contexts that use it as `ctx_other`.** As of b13368 a dependent context allocates its graphs in the compute buffers of `ctx_other`, and llama.cpp aborts the process if `ctx_other` is freed first. The two contexts also share one busy lock: a native call on one while the other is running raises `RuntimeError`, because concurrent graphs would overwrite each other.
+
+### Fixed
+
+- Static macOS builds with `GGML_METAL=0` failed on import with a missing `_ggml_backend_blas_reg`. ggml enables BLAS by default on macOS, but only Metal builds linked it. With `SD_USE_VENDORED_GGML=1`, stable-diffusion.cpp's ggml also kept Metal enabled, leaving `_ggml_backend_metal_reg` missing.
+
+- Static Linux builds with `GGML_BLAS=1` or `--blas` failed on import with the same missing `_ggml_backend_blas_reg`: cyllama linked neither `ggml-blas` nor the BLAS library. CMake now finds the library from `GGML_BLAS_VENDOR`, as ggml does. Stable-diffusion.cpp's vendored ggml now uses BLAS too. Dynamic Linux wheels still omit the BLAS backend.
+
+- `manage.py build --cpu-only --blas` silently ignored `--blas`.
+
 ## [1.1.2]
 
 ### Added

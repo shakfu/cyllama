@@ -94,51 +94,13 @@ by GPU family instead of chip name). The hunk that marked that constant unused i
 gone; a `(void)` reference replaces it. A context-only rebase would have broken
 the patch on whisper.cpp `v1.9.5`, which lacks the new line.
 
-### `llama.cpp-metal-norm-fusion-reused-intermediate.patch`
+Two llama.cpp patches were dropped at `b13368`:
 
-**Target:** `ggml/src/ggml-metal/ggml-metal-fusion.cpp` (llama.cpp `b12977`).
-A `llama.cpp-*` patch, not `ggml-*`: whisper.cpp `v1.9.5`'s bundled ggml
-predates #32300, so the patch does not apply there. whisper compiles llama.cpp's
-ggml anyway (`scripts/cmake/whisper-use-llama-ggml.cmake`).
-
-**Problem:** [#32300](https://github.com/ggml-org/llama.cpp/pull/32300) let the
-norm output be either operand of a fused MUL/ADD, but did not check that the
-other operand is independent of the chain. The fused kernel writes only the
-last node. Z-Image's final layer is `add(norm(x), mul(norm(x), scale))`: the
-ADD's other operand is the norm output, which is never written. On Metal every
-`z_image_turbo` render beyond 256x256 at 2 steps came out uniform white
-(`rwt.py` sd 1-3, 1.1.1). Diffusion on CPU, or `GGML_METAL_FUSION_DISABLE=1`,
-rendered correctly.
-
-**Fix:** backport of [#34108](https://github.com/ggml-org/llama.cpp/pull/34108)
-(`a420321aa`, first in `b13104`): each elided intermediate must have exactly
-one use. Drop the patch once llama.cpp vendors it.
-
-### `llama.cpp-cuda-mmq-force-tiling-hip-only.patch`
-
-**Target:** `ggml/src/ggml-cuda/mmq.cuh` (llama.cpp `b12977`)
-
-**Problem:** [#30022](https://github.com/ggml-org/llama.cpp/pull/30022) added a
-`force_tiling` template parameter to `mul_mat_q`, which doubled its
-instantiations. The host sets it only on AMD GCN/CDNA (`multi_block_cu`), but
-the choice is made at run time, so CUDA builds compile the full kernel for
-every `force_tiling=true` variant. With `75-real;80-virtual` that is 880
-unused variants: 30.8 MB of fatbin, 14.4 MB compressed. It accounts for most
-of the CUDA wheel's growth from 110.7 MB (1.0.0) to 129.6 MB.
-
-**Fix:** add `force_tiling` to the existing device-side `NO_DEVICE_CODE`
-guard for non-HIP builds, as upstream already does for `has_fusion` and, in
-[#32921](https://github.com/ggml-org/llama.cpp/pull/32921), for
-`iter_order`. Each variant becomes a stub of at most 640 B; all other kernels
-compile identically.
-
-The patch is only safe while the host selects `force_tiling` on AMD alone.
-Open PR [#33351](https://github.com/ggml-org/llama.cpp/pull/33351) enables it
-on NVIDIA for MoE; NVIDIA would then launch the stubs. Its edit is about 500
-lines from the kernel guard, so the patch also adds a comment above the host's
-`force_tiling` line. Any upstream change to that line makes the patch fail to
-apply and stops the build. If #33351 has merged, drop the patch. Upstream PR
-draft: `docs/dev/issues/llama.cpp-mmq-force-tiling-hip-only.md`.
+- `metal-norm-fusion-reused-intermediate`: a backport of
+  [#34108](https://github.com/ggml-org/llama.cpp/pull/34108), now included.
+- `cuda-mmq-force-tiling-hip-only`: `launch_mul_mat_q` now compiles the
+  `force_tiling` launch only under `GGML_USE_HIP`, so CUDA builds no longer
+  instantiate those kernels.
 
 ### `stable-diffusion.cpp-graph-view-unexported.patch`
 

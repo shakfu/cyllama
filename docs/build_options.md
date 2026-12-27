@@ -140,7 +140,7 @@ GGML_HIP_ROCWMMA_FATTN=1 GGML_HIP=1 make build
 
 ## BLAS Backend
 
-Enable explicit BLAS acceleration for CPU-based matrix operations. On macOS with Metal, Apple Accelerate is used automatically. On Linux/Windows, you can select a BLAS vendor:
+Enable explicit BLAS acceleration for CPU-based matrix operations. On macOS, Apple Accelerate is used automatically. On Linux/Windows, you can select a BLAS vendor:
 
 ```bash
 # Using manage.py CLI flag
@@ -158,6 +158,10 @@ Or using environment variables directly:
 ```bash
 GGML_BLAS=1 GGML_BLAS_VENDOR=OpenBLAS make build
 ```
+
+Keep both variables set when you rebuild only the extensions (`uv pip install -e .`), so that they link the same BLAS library as ggml. If the library is outside the default search paths, add its prefix to `CMAKE_PREFIX_PATH`.
+
+Dynamic Linux wheels (`--dynamic`) do not include the BLAS backend.
 
 ## OpenMP
 

@@ -120,6 +120,7 @@ cdef extern from "llama.h":
         LLAMA_FTYPE_MOSTLY_Q1_0          = 40   # except 1d tensors
         LLAMA_FTYPE_MOSTLY_Q2_0          = 41   # except 1d tensors
         LLAMA_FTYPE_MOSTLY_F8_E4M3       = 42   # except 1d tensors
+        LLAMA_FTYPE_MOSTLY_PTQ1_0        = 143  # except 1d tensors
         LLAMA_FTYPE_GUESSED              = 1024
 
     # Get the model file type (quantization) as a string, e.g. "Q8_0" or "Q4_K - Medium"
@@ -511,6 +512,7 @@ cdef extern from "llama.h":
     cdef int32_t llama_model_n_embd_out (const llama_model * model)
     cdef int32_t llama_model_n_layer    (const llama_model * model)
     cdef int32_t llama_model_n_layer_nextn(const llama_model * model)
+    cdef int32_t llama_model_n_layer_swa(const llama_model * model)
     cdef int32_t llama_model_n_head     (const llama_model * model)
     cdef int32_t llama_model_n_head_kv  (const llama_model * model)
     cdef int32_t llama_model_n_swa      (const llama_model * model)

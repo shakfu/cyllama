@@ -69,3 +69,63 @@ def test_native_forwarded_to_every_ggml_builder(tmp_path, monkeypatch, builder):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("GGML_NATIVE", "OFF")
     assert getattr(manage, builder)().get_backend_cmake_options()["GGML_NATIVE"] == "OFF"
+
+
+GGML_BUILDERS = ["LlamaCppBuilder", "WhisperCppBuilder", "StableDiffusionCppBuilder"]
+
+
+@pytest.mark.parametrize("builder", GGML_BUILDERS)
+@pytest.mark.parametrize("value, expected", [("0", "OFF"), ("1", "ON")])
+def test_metal_set_for_every_ggml_builder(tmp_path, monkeypatch, builder, value, expected):
+    """ggml defaults GGML_METAL to ON on macOS, so a non-Metal build must say OFF."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(manage, "PLATFORM", "Darwin")
+    monkeypatch.setenv("GGML_METAL", value)
+    assert getattr(manage, builder)().get_backend_cmake_options()["GGML_METAL"] == expected
+
+
+@pytest.mark.parametrize("builder", GGML_BUILDERS)
+@pytest.mark.parametrize(
+    "platform, blas, expected",
+    [
+        ("Linux", None, "OFF"),
+        ("Linux", "0", "OFF"),
+        ("Linux", "1", "ON"),
+        ("Darwin", None, "ON"),
+        ("Darwin", "0", "ON"),
+    ],
+)
+def test_blas_is_always_explicit(tmp_path, monkeypatch, builder, platform, blas, expected):
+    """An unset option keeps the CMake cache's old value, which the link step would not match."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(manage, "PLATFORM", platform)
+    monkeypatch.delenv("GGML_BLAS", raising=False)
+    monkeypatch.setenv("GGML_BLAS_VENDOR", "OpenBLAS")
+    if blas is not None:
+        monkeypatch.setenv("GGML_BLAS", blas)
+    options = getattr(manage, builder)().get_backend_cmake_options()
+    assert options["GGML_BLAS"] == expected
+    assert options.get("GGML_BLAS_VENDOR") == ("OpenBLAS" if expected == "ON" else None)
+
+
+@pytest.mark.parametrize(
+    "platform, env, expected",
+    [
+        ("Darwin", {}, ["ggml-blas"]),
+        ("Darwin", {"GGML_METAL": "1"}, ["ggml-blas", "ggml-metal"]),
+        ("Linux", {}, []),
+        ("Linux", {"GGML_BLAS": "1"}, ["ggml-blas"]),
+        ("Linux", {"GGML_BLAS": "1", "GGML_CUDA": "1"}, ["ggml-blas", "ggml-cuda"]),
+    ],
+)
+def test_blas_lib_copied_when_enabled(tmp_path, monkeypatch, platform, env, expected):
+    """libggml.a references the BLAS backend in every build that enables it."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(manage, "PLATFORM", platform)
+    for name in [*manage.LlamaCppBuilder.BACKEND_SHORT_NAMES, "GGML_BLAS"]:
+        monkeypatch.setenv(name, env.get(name, "0"))
+    copied = []
+    builder = manage.LlamaCppBuilder()
+    monkeypatch.setattr(builder, "copy_lib", lambda build_dir, subdir, name, dest: copied.append(name))
+    builder.copy_backend_libs()
+    assert copied == expected

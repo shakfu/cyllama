@@ -31,6 +31,7 @@ option(GGML_VULKAN "Enable Vulkan backend" OFF)
 option(GGML_SYCL "Enable SYCL backend" OFF)
 option(GGML_HIP "Enable HIP/ROCm backend" OFF)
 option(GGML_OPENCL "Enable OpenCL backend" OFF)
+option(GGML_BLAS "Enable BLAS backend (always on for macOS)" OFF)
 
 # Read from environment - override defaults. Values parse as scripts/manage.py
 # getenv() does: ON/TRUE/YES/Y or a non-zero integer is on; OFF/FALSE/NO/N or 0
@@ -66,13 +67,16 @@ if(NOT _env STREQUAL "")
     set(WITH_STABLEDIFFUSION ${_env})
 endif()
 
-foreach(_backend METAL CUDA VULKAN HIP SYCL OPENCL)
+foreach(_backend METAL CUDA VULKAN HIP SYCL OPENCL BLAS)
     cyllama_env_bool(GGML_${_backend} _env)
     if(NOT _env STREQUAL "")
         get_property(_doc CACHE GGML_${_backend} PROPERTY HELPSTRING)
         set(GGML_${_backend} ${_env} CACHE BOOL "${_doc}" FORCE)
     endif()
 endforeach()
+if(APPLE)
+    set(GGML_BLAS ON CACHE BOOL "Enable BLAS backend (always on for macOS)" FORCE)
+endif()
 
 cyllama_env_bool(WITH_DYLIB _env)
 if(NOT _env STREQUAL "")
@@ -158,6 +162,7 @@ message(STATUS "GGML_VULKAN: ${GGML_VULKAN}")
 message(STATUS "GGML_HIP: ${GGML_HIP}")
 message(STATUS "GGML_SYCL: ${GGML_SYCL}")
 message(STATUS "GGML_OPENCL: ${GGML_OPENCL}")
+message(STATUS "GGML_BLAS: ${GGML_BLAS}")
 
 # -----------------------------------------------------------------------------
 # Library paths
@@ -407,6 +412,8 @@ else()
     # llama.cpp v0.3.0 — mtmd-helper.cpp calls hash_sha256_hex(). It must follow
     # LIB_MTMD in the link line for GNU ld to resolve that symbol.
     static_lib(LIB_VENDOR_HASH "${LLAMACPP_LIB}" "vendor-hash")
+    # vendor/wuffs (image decoding), also PRIVATE to mtmd; same ordering rule.
+    static_lib(LIB_VENDOR_WUFFS "${LLAMACPP_LIB}" "vendor-wuffs")
 
     list(APPEND STATIC_LIBS
         "${LIB_LLAMA}"
@@ -415,6 +422,7 @@ else()
         "${LIB_GGML_CPU}"
         "${LIB_MTMD}"
         "${LIB_VENDOR_HASH}"
+        "${LIB_VENDOR_WUFFS}"
     )
 
     # cpp-httplib: intentionally NOT linked. cyllama does not link llama-common
@@ -422,10 +430,13 @@ else()
     # Linking it only dragged in its OpenSSL SSLClient symbols as dead weight.
 
     # Backend-specific static libraries
-    if(GGML_METAL)
+    if(GGML_BLAS)
         static_lib(LIB_GGML_BLAS "${LLAMACPP_LIB}" "ggml-blas")
+        list(APPEND STATIC_LIBS "${LIB_GGML_BLAS}")
+    endif()
+    if(GGML_METAL)
         static_lib(LIB_GGML_METAL "${LLAMACPP_LIB}" "ggml-metal")
-        list(APPEND STATIC_LIBS "${LIB_GGML_BLAS}" "${LIB_GGML_METAL}")
+        list(APPEND STATIC_LIBS "${LIB_GGML_METAL}")
     endif()
 
     if(GGML_CUDA)
@@ -435,7 +446,9 @@ else()
 
     if(GGML_VULKAN)
         static_lib(LIB_GGML_VULKAN "${LLAMACPP_LIB}" "ggml-vulkan")
-        list(APPEND STATIC_LIBS "${LIB_GGML_VULKAN}")
+        # Shaderc, PRIVATE to ggml-vulkan upstream; must follow it in the link line.
+        static_lib(LIB_SHADERC "${LLAMACPP_LIB}" "shaderc_combined")
+        list(APPEND STATIC_LIBS "${LIB_GGML_VULKAN}" "${LIB_SHADERC}")
     endif()
 
     if(GGML_SYCL)
@@ -479,13 +492,33 @@ if(WIN32)
     list(APPEND SYSTEM_LIBS kernel32 user32 advapi32)
 endif()
 
-if(GGML_METAL)
+if(APPLE)
     find_library(ACCELERATE_FRAMEWORK Accelerate REQUIRED)
+    list(APPEND SYSTEM_LIBS ${ACCELERATE_FRAMEWORK})
+endif()
+
+# Find the library ggml-blas was compiled against. Shared ggml libs carry it themselves.
+if(GGML_BLAS AND (NOT WITH_DYLIB OR SD_USE_VENDORED_GGML))
+    set(BLA_VENDOR "$ENV{GGML_BLAS_VENDOR}")
+    if(BLA_VENDOR STREQUAL "")
+        # ggml's defaults
+        if(APPLE)
+            set(BLA_VENDOR "Apple")
+        else()
+            set(BLA_VENDOR "Generic")
+        endif()
+    endif()
+    if(NOT BLA_VENDOR STREQUAL "Apple")  # Accelerate is linked above
+        find_package(BLAS REQUIRED)
+        list(APPEND SYSTEM_LIBS ${BLAS_LIBRARIES})
+    endif()
+endif()
+
+if(GGML_METAL)
     find_library(FOUNDATION_FRAMEWORK Foundation REQUIRED)
     find_library(METAL_FRAMEWORK Metal REQUIRED)
     find_library(METALKIT_FRAMEWORK MetalKit REQUIRED)
     list(APPEND SYSTEM_LIBS
-        ${ACCELERATE_FRAMEWORK}
         ${FOUNDATION_FRAMEWORK}
         ${METAL_FRAMEWORK}
         ${METALKIT_FRAMEWORK}
@@ -693,8 +726,8 @@ function(add_cython_extension target_name pyx_file)
     elseif(UNIX AND NOT APPLE)
         # Static linking on Linux: use whole-archive for ggml libs
         set(_GGML_LIBS ${LIB_GGML} ${LIB_GGML_BASE} ${LIB_GGML_CPU})
-        if(GGML_METAL)
-            list(APPEND _GGML_LIBS ${LIB_GGML_BLAS} ${LIB_GGML_METAL})
+        if(GGML_BLAS)
+            list(APPEND _GGML_LIBS ${LIB_GGML_BLAS})
         endif()
         if(GGML_CUDA)
             list(APPEND _GGML_LIBS ${LIB_GGML_CUDA})
@@ -712,7 +745,7 @@ function(add_cython_extension target_name pyx_file)
             list(APPEND _GGML_LIBS ${LIB_GGML_OPENCL})
         endif()
 
-        set(_OTHER_LIBS ${LIB_LLAMA} ${LIB_MTMD} ${LIB_VENDOR_HASH})
+        set(_OTHER_LIBS ${LIB_LLAMA} ${LIB_MTMD} ${LIB_VENDOR_HASH} ${LIB_VENDOR_WUFFS} ${LIB_SHADERC})
         if(WITH_WHISPER)
             list(APPEND _OTHER_LIBS ${LIB_WHISPER_COMMON} ${LIB_WHISPER})
         endif()
@@ -943,10 +976,13 @@ if(WITH_STABLEDIFFUSION)
         static_lib(SD_LIB_GGML_BASE "${SD_GGML_LIB_DIR}" "ggml-base")
         static_lib(SD_LIB_GGML_CPU "${SD_GGML_LIB_DIR}" "ggml-cpu")
         set(SD_GGML_LIBS ${SD_LIB_GGML} ${SD_LIB_GGML_BASE} ${SD_LIB_GGML_CPU})
-        if(GGML_METAL)
+        if(GGML_BLAS)
             static_lib(SD_LIB_GGML_BLAS "${SD_GGML_LIB_DIR}" "ggml-blas")
+            list(APPEND SD_GGML_LIBS ${SD_LIB_GGML_BLAS})
+        endif()
+        if(GGML_METAL)
             static_lib(SD_LIB_GGML_METAL "${SD_GGML_LIB_DIR}" "ggml-metal")
-            list(APPEND SD_GGML_LIBS ${SD_LIB_GGML_BLAS} ${SD_LIB_GGML_METAL})
+            list(APPEND SD_GGML_LIBS ${SD_LIB_GGML_METAL})
         endif()
         if(GGML_CUDA)
             static_lib(SD_LIB_GGML_CUDA "${SD_GGML_LIB_DIR}" "ggml-cuda")
@@ -955,6 +991,10 @@ if(WITH_STABLEDIFFUSION)
         if(GGML_VULKAN)
             static_lib(SD_LIB_GGML_VULKAN "${SD_GGML_LIB_DIR}" "ggml-vulkan")
             list(APPEND SD_GGML_LIBS ${SD_LIB_GGML_VULKAN})
+            if(NOT SD_USE_VENDORED_GGML)
+                # SD's vendored ggml compiles its shaders at build time with glslc.
+                static_lib(SD_LIB_SHADERC "${SD_GGML_LIB_DIR}" "shaderc_combined")
+            endif()
         endif()
         if(GGML_HIP)
             static_lib(SD_LIB_GGML_HIP "${SD_GGML_LIB_DIR}" "ggml-hip")
@@ -972,12 +1012,12 @@ if(WITH_STABLEDIFFUSION)
         if(UNIX AND NOT APPLE)
             target_link_libraries(stable_diffusion PRIVATE
                 -Wl,--whole-archive ${SD_GGML_LIBS} -Wl,--no-whole-archive
-                "${LIB_SD}"
+                "${LIB_SD}" ${SD_LIB_SHADERC}
                 ${SYSTEM_LIBS}
             )
         else()
             target_link_libraries(stable_diffusion PRIVATE
-                "${LIB_SD}" ${SD_GGML_LIBS} ${SYSTEM_LIBS}
+                "${LIB_SD}" ${SD_GGML_LIBS} ${SD_LIB_SHADERC} ${SYSTEM_LIBS}
             )
         endif()
 

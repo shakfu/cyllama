@@ -264,6 +264,7 @@ cdef extern from "mtmd.h":
         MTMD_GEN_AUDIO_TYPE_KOKORO
         MTMD_GEN_AUDIO_TYPE_TINY_VOCA
         MTMD_GEN_AUDIO_TYPE_VOXCPM2
+        MTMD_GEN_AUDIO_TYPE_REVERB
 
     ctypedef struct mtmd_gen_audio_info:
         mtmd_gen_audio_type type
@@ -366,6 +367,8 @@ cdef extern from "mtmd-helper.h":
         float fps
         int32_t n_frames   # -1 if unknown
         float duration     # in seconds, -1 if unknown
+        uint32_t stored_width   # as stored (pixel aspect ratio not applied), 0 if unknown
+        uint32_t stored_height
 
     # application-provided video decoder; call order: open, start, read_audio, read_frame..., close
     ctypedef struct mtmd_helper_video_decoder:
@@ -383,12 +386,14 @@ cdef extern from "mtmd-helper.h":
         int64_t timestamp_interval_ms
         bint no_soundtrack  # frames only, for models that hear the soundtrack (LFM3-Omni)
         const mtmd_helper_video_decoder * decoder  # NULL means ffmpeg (requires MTMD_VIDEO)
+        bint no_pixel_aspect  # size frames from the stored size
 
     cdef mtmd_helper_video_init_params mtmd_helper_video_init_params_default()
 
     # opt for mtmd_helper_bitmap_init_from_*()
     ctypedef struct mtmd_helper_init_opt:
         mtmd_helper_video_init_params video_params
+        bint audio_resample_sinc  # windowed sinc instead of miniaudio linear
 
     cdef mtmd_helper_init_opt mtmd_helper_init_opt_default()
 

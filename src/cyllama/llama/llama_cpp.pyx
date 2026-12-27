@@ -3404,9 +3404,11 @@ cdef class LlamaContext:
     # only the raw chain pointer, so these wrappers must outlive self.ptr.
     cdef object _backend_samplers
     cdef object _ctx_other
+    cdef object _dependents  # WeakSet of live contexts whose ctx_other is this one
     # Reused by decode()/encode() for LlamaBatch input; freed before the context.
     cdef llama.llama_batch_ext * _batch_ext
     # Non-blocking guard for the GIL-released calls and close(); readonly so tests can hold it.
+    # Shared with ctx_other: both allocate graphs in the same compute buffers.
     cdef readonly object _busy_lock
     cdef LlamaModel _pinned  # model pinned by the call holding _busy_lock
     # LlamaSampler binds to its context by weak reference
@@ -3416,11 +3418,11 @@ cdef class LlamaContext:
         # LlamaModel.close() closes its contexts too; name the cause
         if self.model is not None and self.model.ptr is NULL:
             raise RuntimeError("LlamaModel is closed")
-        if self.ptr is NULL:
-            raise RuntimeError("LlamaContext is closed")
-        # llama.cpp keeps the raw ctx_other pointer and reads its memory and model
+        # closing ctx_other closes this context too; name the cause
         if self._ctx_other is not None and (<LlamaContext>self._ctx_other).ptr is NULL:
             raise RuntimeError("ctx_other (the source/target context) is closed")
+        if self.ptr is NULL:
+            raise RuntimeError("LlamaContext is closed")
         return 0
 
     cdef int _enter(self) except -1:
@@ -3458,6 +3460,7 @@ cdef class LlamaContext:
         self.n_tokens = 0
         self._busy_lock = threading.Lock()
         self._backend_samplers = {}
+        self._dependents = weakref.WeakSet()
         self._cancel_flag = 0
         self._abort_callback = None
         self._threadpool = None
@@ -3550,6 +3553,12 @@ cdef class LlamaContext:
 
         cdef llama.llama_model * c_model = self.model.ptr
         cdef llama.llama_context * created = NULL
+        if self._ctx_other is not None:
+            self._busy_lock = (<LlamaContext>self._ctx_other)._busy_lock
+            # reserving this context's graphs can grow ctx_other's compute buffers
+            if not self._busy_lock.acquire(False):
+                free(configs)
+                raise RuntimeError("params.ctx_other is in use by a native call; retry after it returns")
         self.model._n_inflight += 1  # model.close() raises until llama_init_from_model returns
         try:
             with nogil:  # allocates the KV cache and reserves compute graphs
@@ -3558,6 +3567,8 @@ cdef class LlamaContext:
         finally:
             self.model._n_inflight -= 1
             free(configs)
+            if self._ctx_other is not None:
+                self._busy_lock.release()
 
         if self.ptr is not NULL:
             for seq_id, smpl in entries:
@@ -3576,6 +3587,8 @@ cdef class LlamaContext:
                 "Try lowering n_ctx or n_batch."
             )
         self.model._contexts.add(self)
+        if self._ctx_other is not None:
+            (<LlamaContext>self._ctx_other)._dependents.add(self)
 
     def __dealloc__(self):
         self._free_batch_ext()
@@ -3594,11 +3607,16 @@ cdef class LlamaContext:
     def close(self):
         """Release the underlying context immediately. Idempotent.
 
+        Contexts created with this one as ``ctx_other`` are closed first:
+        llama.cpp aborts if a context is freed before its dependents.
+
         Raises:
             RuntimeError: a GIL-released call (decode, encode, process, mtmd eval) is in flight.
         """
         if self.ptr is not NULL and self.owner is True:
             self._check_idle()
+            for ctx in list(self._dependents):
+                (<LlamaContext>ctx).close()
             self._free_batch_ext()
             llama.llama_free(self.ptr)
             self.ptr = NULL
