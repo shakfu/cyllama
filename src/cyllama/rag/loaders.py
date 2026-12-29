@@ -255,7 +255,7 @@ class MarkdownLoader(TextLoader):
         Returns:
             Parsed key-value pairs
         """
-        result = {}
+        result: dict[str, Any] = {}
         for line in text.split("\n"):
             line = line.strip()
             if ":" in line:
@@ -263,11 +263,15 @@ class MarkdownLoader(TextLoader):
                 key = key.strip()
                 value = value.strip()
 
-                # Remove quotes
-                if value.startswith('"') and value.endswith('"'):
+                # Remove quotes. A quoted scalar is a string in YAML, so it
+                # skips the number and boolean conversion below.
+                quoted = (value.startswith('"') and value.endswith('"')) or (
+                    value.startswith("'") and value.endswith("'")
+                )
+                if quoted:
                     value = value[1:-1]
-                elif value.startswith("'") and value.endswith("'"):
-                    value = value[1:-1]
+                    result[key] = value
+                    continue
 
                 # Try to parse as number or boolean
                 if value.lower() == "true":
@@ -276,12 +280,12 @@ class MarkdownLoader(TextLoader):
                     result[key] = False
                 else:
                     try:
-                        result[key] = int(value)  # type: ignore[assignment]
+                        result[key] = int(value)
                     except ValueError:
                         try:
-                            result[key] = float(value)  # type: ignore[assignment]
+                            result[key] = float(value)
                         except ValueError:
-                            result[key] = value  # type: ignore[assignment]
+                            result[key] = value
 
         return result
 
