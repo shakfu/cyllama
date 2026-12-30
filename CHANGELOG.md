@@ -36,6 +36,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 - `manage.py build --cpu-only --blas` silently ignored `--blas`.
 
+- `MarkdownLoader` converted quoted frontmatter values to numbers and booleans, so `zip: "01234"` became `1234`. Quoted values now stay strings (#21). Re-index affected documents: stored metadata keeps the old types, so filters on it can miss.
+
 ## [1.1.2]
 
 ### Added

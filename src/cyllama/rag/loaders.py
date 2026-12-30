@@ -269,8 +269,7 @@ class MarkdownLoader(TextLoader):
                     value.startswith("'") and value.endswith("'")
                 )
                 if quoted:
-                    value = value[1:-1]
-                    result[key] = value
+                    result[key] = value[1:-1]
                     continue
 
                 # Try to parse as number or boolean

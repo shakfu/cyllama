@@ -9,7 +9,7 @@ from cyllama.rag.loaders import MarkdownLoader
 
 def _meta(tmp_path, frontmatter):
     path = tmp_path / "doc.md"
-    path.write_text("---\n" + frontmatter + "\n---\nBody text.\n")
+    path.write_text("---\n" + frontmatter + "\n---\nBody text.\n", encoding="utf-8")
     doc = MarkdownLoader().load(path)[0]
     assert doc.text == "Body text."
     return doc.metadata
