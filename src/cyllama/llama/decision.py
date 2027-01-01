@@ -53,6 +53,7 @@ DECISION_TYPES = (
     "lfm3-d1",
     "lfm3-d1-omni",
     "cloudflare-clef-omni",
+    "nvidia-nemotron-decision",
 )
 SUPPORTED_TYPES = ("laya", "lev", "kev", "pplx-decider", "vllm-d3", "lfm2-d1", "lfm2-d1-omni")
 _LABEL_TYPES = ("lev", "pplx-decider", "vllm-d3")  # one label token per option, A..Z then AA..ZZ

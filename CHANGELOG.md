@@ -20,6 +20,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ---
 
+## [1.3.0]
+
+### Added
+
+- **Context and model fields from llama.cpp v1.3.0.** `LlamaContextParams` gains `type_act` (F32 or BF16 activations), `moe_cache_host_size` (RAM tier of the MoE expert cache) and `kv_offload_dir` (directory for a memory-mapped K/V file of sparse attention layers). `LlamaModel` gains `n_layer_swa` and `n_embd_nextn`.
+
+### Changed
+
+- **llama.cpp bumped to `b13865` (v1.3.0).** `get_decision_type` names `nvidia-nemotron-decision`, which is not supported yet. Other new symbols are declared in the `.pxd` files only.
+
+- **whisper.cpp bumped to `v1.9.6`.** `whisper.h` is unchanged. Segment end times no longer run past the end of the audio. A run without VAD no longer maps timestamps through the previous run's VAD segments. DTW timestamps no longer abort the process when a window advances only a few frames. With flash attention, greedy decoding of digital silence can now return "you" instead of `[BLANK_AUDIO]`, as it already did without flash attention.
+
+### Fixed
+
+- An unknown type name in the Qwen Image 2.1 model arg `qwen_image_2_1_prefix_cache_type` crashed the process. Since llama.cpp `b13368`, ggml type ids 44-142 have no name, and stable-diffusion.cpp's `str_to_sd_type` passed a null name to `strcmp`. Fixed by `stable-diffusion.cpp-type-name-gap.patch`.
+
 ## [1.2.0]
 
 ### Changed

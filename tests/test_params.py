@@ -207,6 +207,9 @@ def test_default_context_params():
     assert params.type_v == 1  # GGML_TYPE_F16 = 1
     assert params.moe_cache_size == 0  # disabled
     assert params.moe_cache_cpu_share == 0.0  # all misses uploaded
+    assert params.moe_cache_host_size == 0  # disabled
+    assert params.type_act == 0  # GGML_TYPE_F32 = 0
+    assert params.kv_offload_dir is None
     assert params.offload_kqv == True
     assert params.no_perf == True
 

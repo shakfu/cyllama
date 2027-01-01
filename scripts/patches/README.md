@@ -133,6 +133,19 @@ kernels select rather than multiply, so there is no `-inf * 0` NaN. Both ggml
 trees have `ggml_tri` and `ggml_fill`, so the patch is unconditional and
 upstreamable. Untested on a model: no test exercises this VAE.
 
+### `stable-diffusion.cpp-type-name-gap.patch`
+
+**Target:** `src/stable-diffusion.cpp` (stable-diffusion.cpp
+`master-1094-3bad892`, built against llama.cpp `b13368` or later)
+
+**Problem:** `GGML_TYPE_COUNT` is 144 since `b13368` (`GGML_TYPE_PTQ1_0` is 143)
+and ids 44-142 are unused. `str_to_sd_type` loops to
+`min(SD_TYPE_COUNT, GGML_TYPE_COUNT)` = 45, so an unknown name reached
+`strcmp(str, NULL)` at id 44 and crashed. In cyllama the path is the Qwen Image
+2.1 model arg `qwen_image_2_1_prefix_cache_type`.
+
+**Fix:** skip ids without a name. Upstreamable.
+
 Two stable-diffusion.cpp patches were dropped at `master-1094-3bad892`, both
 fixed upstream:
 

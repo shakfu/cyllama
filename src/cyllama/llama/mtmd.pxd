@@ -8,7 +8,7 @@ from libc.stddef cimport size_t
 from libcpp cimport bool as cppbool
 
 from .ggml cimport ggml_log_level, ggml_log_callback, ggml_backend_dev_t, ggml_backend_sched_eval_callback
-from .llama cimport llama_model, llama_context, llama_token, llama_pos, llama_seq_id, llama_flash_attn_type, llama_logit_bias
+from .llama cimport llama_model, llama_context, llama_token, llama_pos, llama_seq_id, llama_flash_attn_type, llama_logit_bias, llama_batch_ext
 
 # Forward declarations for Cython classes from llama_cpp
 # We'll import these at runtime to avoid circular imports
@@ -92,6 +92,7 @@ cdef extern from "mtmd.h":
         MTMD_VIDEO_TEMPLATE_LFM3
         MTMD_VIDEO_TEMPLATE_LFM3_OMNI
         MTMD_VIDEO_TEMPLATE_QWEN3VL
+        MTMD_VIDEO_TEMPLATE_MUSE_GLIMMER
 
     # recommended video input for the model; 0 fields mean "no preference"
     ctypedef struct mtmd_video_config:
@@ -205,12 +206,23 @@ cdef extern from "mtmd.h":
 
     cdef mtmd_batch * mtmd_batch_init(mtmd_context * ctx)
     cdef void mtmd_batch_free(mtmd_batch * batch)
+    cdef void mtmd_batch_clear(mtmd_batch * batch)
 
     # only media chunks are allowed, text chunks will be rejected
     # 0 = success, 1 = generic error, 2 = batch too large, 3 = cannot batch with existing chunks
     cdef int32_t mtmd_batch_add_chunk(mtmd_batch * batch, const mtmd_input_chunk * chunk)
     cdef int32_t mtmd_batch_encode(mtmd_batch * batch) nogil
     cdef float * mtmd_batch_get_output_embd(mtmd_batch * batch, const mtmd_input_chunk * chunk)
+
+    # append n_tokens encoded rows of chunk, from offset, to dst; pos is the start of the whole chunk
+    # returns the first index in dst, or a negative error without changing dst
+    cdef int32_t mtmd_batch_transfer_output(mtmd_batch * batch,
+                                            const mtmd_input_chunk * chunk,
+                                            llama_batch_ext * dst,
+                                            llama_seq_id seq_id,
+                                            llama_pos pos,
+                                            int32_t offset,
+                                            int32_t n_tokens)
 
     # EXPERIMENTAL: mmproj capabilities without initializing the full context
     ctypedef struct mtmd_caps:
@@ -587,6 +599,19 @@ cdef extern from "mtmd-helper.h":
         llama_seq_id seq_id
 
     ctypedef int32_t (*mtmd_helper_post_decode_callback)(const mtmd_helper_embd_batch * batch, void * user_data)
+    ctypedef int32_t (*mtmd_helper_post_decode_range_callback)(int32_t offset, int32_t n_tokens, void * user_data)
+
+    # decode one chunk from an encoded mtmd batch
+    cdef int32_t mtmd_helper_decode_batch_chunk(mtmd_context * ctx,
+                                           llama_context * lctx,
+                                           const mtmd_input_chunk * chunk,
+                                           mtmd_batch * batch,
+                                           llama_pos n_past,
+                                           llama_seq_id seq_id,
+                                           int32_t n_batch,
+                                           llama_pos * new_n_past,
+                                           mtmd_helper_post_decode_range_callback callback,
+                                           void * user_data)
 
     cdef int32_t mtmd_helper_decode_image_chunk(mtmd_context * ctx,
                                            llama_context * lctx,

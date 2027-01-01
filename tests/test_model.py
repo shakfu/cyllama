@@ -77,6 +77,8 @@ def test_autorelease(model_path):
     assert model.n_layer == 16
     # Llama-3.2-1B has no multi-token-prediction (nextn) layers.
     assert model.n_layer_nextn == 0
+    assert model.n_layer_swa == 0
+    assert model.n_embd_nextn == model.n_embd_out
     assert model.dflash_variant == cy.LLAMA_DFLASH_VARIANT_NONE
     # upstream reads only the tokenizer.tts_dict(s) string arrays
     assert model.meta_arr_str("tokenizer.tts_dicts") is None

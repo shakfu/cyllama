@@ -1439,6 +1439,7 @@ cdef class LlamaModelParams:
 cdef class LlamaContextParams:
     cdef llama.llama_context_params p
     cdef LlamaContext _ctx_other
+    cdef bytes _kv_offload_dir  # owns the string p.kv_offload_dir points to
 
     def __init__(self):
         self.p = llama.llama_context_default_params()
@@ -1675,6 +1676,15 @@ cdef class LlamaContextParams:
         self.p.type_v = value
 
     @property
+    def type_act(self) -> ggml.ggml_type:
+        """data type for activations: F32, or BF16 where the model and the devices support it [EXPERIMENTAL]"""
+        return <ggml.ggml_type>self.p.type_act
+
+    @type_act.setter
+    def type_act(self, ggml.ggml_type value):
+        self.p.type_act = value
+
+    @property
     def moe_cache_size(self) -> int:
         """device cache in bytes for the experts kept in host memory, 0 = disabled [EXPERIMENTAL]"""
         return self.p.moe_cache_size
@@ -1691,6 +1701,28 @@ cdef class LlamaContextParams:
     @moe_cache_cpu_share.setter
     def moe_cache_cpu_share(self, float value):
         self.p.moe_cache_cpu_share = value
+
+    @property
+    def moe_cache_host_size(self) -> int:
+        """host RAM tier in bytes between the device cache and the model files, 0 = disabled [EXPERIMENTAL]"""
+        return self.p.moe_cache_host_size
+
+    @moe_cache_host_size.setter
+    def moe_cache_host_size(self, size_t value):
+        self.p.moe_cache_host_size = value
+
+    @property
+    def kv_offload_dir(self) -> Optional[str]:
+        """Directory for a memory-mapped file holding the K/V of sparse attention layers, or None [EXPERIMENTAL]
+
+        Linux and macOS only; context creation fails on a model without such layers.
+        """
+        return self._kv_offload_dir.decode("utf-8") if self._kv_offload_dir else None
+
+    @kv_offload_dir.setter
+    def kv_offload_dir(self, value: Optional[str]):
+        self._kv_offload_dir = value.encode("utf-8") if value else None
+        self.p.kv_offload_dir = <const char *>self._kv_offload_dir if value else NULL
 
     # @property
     # def logits_all(self) -> bool:
@@ -2901,6 +2933,18 @@ cdef class LlamaModel:
         """Number of nextn (multi-token-prediction) layers in the model."""
         self._check_open()
         return llama.llama_model_n_layer_nextn(self.ptr)
+
+    @property
+    def n_layer_swa(self) -> int:
+        """Number of layers that use sliding-window attention."""
+        self._check_open()
+        return llama.llama_model_n_layer_swa(self.ptr)
+
+    @property
+    def n_embd_nextn(self) -> int:
+        """Row width of the NextN/MTP hidden state; :attr:`n_embd_out` unless the model sets it."""
+        self._check_open()
+        return llama.llama_model_n_embd_nextn(self.ptr)
 
     @property
     def n_head(self) -> int:

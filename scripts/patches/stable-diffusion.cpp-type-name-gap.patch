@@ -1,0 +1,19 @@
+str_to_sd_type: skip ggml type ids that have no name.
+
+Since llama.cpp b13368, GGML_TYPE_COUNT is 144 (GGML_TYPE_PTQ1_0 = 143) and ids
+44-142 are unused. The loop runs to min(SD_TYPE_COUNT, GGML_TYPE_COUNT) = 45, so
+an unknown name reached strcmp(str, NULL) at id 44 and crashed.
+
+diff --git a/src/stable-diffusion.cpp b/src/stable-diffusion.cpp
+index df2cfcb..5cc3b52 100644
+--- a/src/stable-diffusion.cpp
++++ b/src/stable-diffusion.cpp
+@@ -49,7 +49,7 @@ enum sd_type_t str_to_sd_type(const char* str) {
+     }
+     for (int i = 0; i < std::min<int>(SD_TYPE_COUNT, GGML_TYPE_COUNT); i++) {
+         auto trait = ggml_get_type_traits((ggml_type)i);
+-        if (!strcmp(str, trait->type_name)) {
++        if (trait->type_name && !strcmp(str, trait->type_name)) {
+             return (enum sd_type_t)i;
+         }
+     }

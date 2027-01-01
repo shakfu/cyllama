@@ -90,6 +90,7 @@ _FTYPE_BITS_PER_WEIGHT: Dict[int, float] = {
     30: 4.25,  # IQ4_XS
     32: 16.0,  # BF16
     38: 4.25,  # MXFP4_MOE
+    143: 1.75,  # PTQ1_0
 }
 _INPUT_TENSOR_PREFIXES = ("token_embd.", "per_layer_token_embd.", "token_types.", "position_embd.")
 
